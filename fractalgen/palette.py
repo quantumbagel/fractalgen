@@ -84,6 +84,20 @@ class Palette:
         """Map values in [0, 1] to RGB with linear interpolation between stops."""
         stops = self.stops
         t = np.asarray(t, dtype=np.float64)
+        if (
+            self.positions is None
+            and t.size >= 65536
+            and t.flags.c_contiguous
+            and isinstance(stops, np.ndarray)
+            and stops.dtype == np.float64
+            and stops.ndim == 2
+            and stops.shape[1] == 3
+            and len(stops) >= 2
+        ):
+            from ._pixels import uniform
+
+            values = np.mod(t, 1.0) if cyclic else t
+            return uniform(stops, values.reshape(-1)).reshape(t.shape + (3,))
         t = np.mod(t, 1.0) if cyclic else np.clip(t, 0.0, 1.0)
         if self.positions is not None:
             return np.stack([np.interp(t, self.positions, stops[:, k]) for k in range(3)], axis=-1)

@@ -43,15 +43,15 @@ def ctx_key(ctx: RenderContext, tag: str, **parts: Any) -> Hashable:
     )
 
 
-def seal(value: Any) -> Any:
+def seal(value: Any, *, owned: bool = False) -> Any:
     if isinstance(value, np.ndarray):
-        out = np.array(value, copy=True)
+        out = value if owned else np.array(value, copy=True)
         out.flags.writeable = False
         return out
     if isinstance(value, tuple):
-        return tuple(seal(v) for v in value)
+        return tuple(seal(v, owned=owned) for v in value)
     if isinstance(value, list):
-        return [seal(v) for v in value]
+        return [seal(v, owned=owned) for v in value]
     return value
 
 
@@ -59,22 +59,44 @@ def _nbytes(value: Any) -> int:
     return simcache._nbytes(value)
 
 
-def cached(key: Hashable, compute: Callable[[], Any]) -> Any:
+def cached(
+    key: Hashable,
+    compute: Callable[[], Any],
+    *,
+    owned: bool = False,
+    writable: bool = False,
+) -> Any:
+    """``owned`` transfers private arrays; never use for shared or plugin buffers.
+
+    ``writable`` requests an independent RGB array for post-processing. Don't
+    make an intermediate sealed snapshot if it wouldn't fit in the cache.
+    """
     key = simcache.freeze(key)
     with _lock:
-        if key in _cache:
+        hit = key in _cache
+        if hit:
             _cache.move_to_end(key)
-            return _cache[key]
-    value = seal(compute())
+            value = _cache[key]
+    if hit:
+        return np.array(value, copy=True) if writable else value
+    value = compute()
     size = _nbytes(value)
     if size > MAX_BYTES // 4:
-        return value
+        if writable:
+            return value if owned else np.array(value, copy=True)
+        return seal(value, owned=owned)
+    # When we own the fresh buffer only one copy is needed: one array goes to
+    # the caller, the other to the cache. Plugin buffers still need isolation.
+    fresh = value
+    value = seal(value, owned=owned and not writable)
     with _lock:
         _cache[key] = value
         _cache.move_to_end(key)
         while len(_cache) > MAX_ENTRIES or sum(_nbytes(v) for v in _cache.values()) > MAX_BYTES:
             _cache.popitem(last=False)
-    return value
+    if owned and writable:
+        return fresh
+    return np.array(value, copy=True) if writable else value
 
 
 def clear() -> None:

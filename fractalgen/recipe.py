@@ -348,7 +348,12 @@ class Recipe:
             return out
 
         with progress.span(0.0, end, "rendering"):
-            rgb = fieldcache.cached(cache_key, _render_and_note)
+            rgb = fieldcache.cached(
+                cache_key,
+                _render_and_note,
+                owned=spec.owns_rgb,
+                writable=not has_layers,
+            )
         hints.replay(_HINTS.get(cache_key, []))  # a cached render still makes its suggestions
         if rgb.shape != (height, width, 3):
             raise ValueError(f"{self.name}: generator returned shape {rgb.shape}, expected {(height, width, 3)}")
@@ -356,7 +361,7 @@ class Recipe:
             with progress.span(end, 1.0, "layers"):
                 return apply_post(layering.apply_layers(rgb, layers, background, ctx.res_scale), post, ctx)
         with progress.span(0.98, 1.0, "finishing"):
-            return apply_post(np.array(rgb, copy=True), post, ctx)
+            return apply_post(rgb, post, ctx)
 
 
 def _apply_layer_edit(layers: list[dict[str, Any]], edit: Any) -> list[dict[str, Any]]:

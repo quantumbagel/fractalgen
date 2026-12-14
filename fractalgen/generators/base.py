@@ -58,6 +58,8 @@ class GeneratorSpec:
     default_view: dict[str, Any] = field(default_factory=dict)
     # Param defaults applied automatically for portrait frames (recipe can override).
     portrait_params: dict[str, Any] = field(default_factory=dict)
+    # A fresh writable frame per call; plugins may instead return shared state.
+    owns_rgb: bool = False
 
     def bind(self, params: dict[str, Any]) -> dict[str, Any]:
         """Validate names and coerce values against the defaults."""
@@ -127,6 +129,7 @@ def generator(
     uses_view: bool = False,
     default_view: dict[str, Any] | None = None,
     portrait_params: dict[str, Any] | None = None,
+    owns_rgb: bool = False,
     param_docs: dict[str, str] | None = None,
     ranges: dict[str, tuple] | None = None,
     choices: dict[str, Any] | None = None,
@@ -164,6 +167,7 @@ def generator(
             uses_view=uses_view,
             default_view=dict(default_view or {}),
             portrait_params=dict(portrait_params or {}),
+            owns_rgb=owns_rgb,
         )
         GENERATORS.register(name, spec, replace=replace)
         return fn

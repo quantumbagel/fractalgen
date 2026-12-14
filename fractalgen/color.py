@@ -12,6 +12,21 @@ from . import tone
 
 
 def hsv_to_rgb(h: np.ndarray, s: np.ndarray, v: np.ndarray) -> np.ndarray:
+    if (
+        isinstance(h, np.ndarray)
+        and h.ndim == 2
+        and h.size >= 65536
+        and all(
+            isinstance(a, np.ndarray)
+            and a.dtype == np.float64
+            and a.shape == h.shape
+            and a.flags.c_contiguous
+            for a in (h, s, v)
+        )
+    ):
+        from ._pixels import hsv
+
+        return hsv(h, s, v)
     h = np.mod(h, 1.0)
     s = np.clip(s, 0.0, 1.0)
     v = np.clip(v, 0.0, 1.0)
@@ -27,6 +42,27 @@ def hsv_to_rgb(h: np.ndarray, s: np.ndarray, v: np.ndarray) -> np.ndarray:
     return np.stack([r, g, b], axis=-1)
 
 
+def histogram_bins(v: np.ndarray, bins: int = 4096) -> tuple[np.ndarray, np.ndarray]:
+    """Exact indices and CDF for a private, selected float64 vector, consumed in place.
+
+    Without anchor replay the same indices used to count the histogram can
+    address the final colors. Keep the CDF separate so tone edits stay cheap.
+    """
+    if not v.size:
+        return np.empty(0, dtype=np.uint16), np.empty(0, dtype=np.float64)
+    lo, hi = np.percentile(v, (0.5, 99.5))
+    if hi <= lo:
+        return np.zeros(v.shape, dtype=np.uint16), np.ones(1)
+    v -= lo
+    v /= hi - lo
+    np.clip(v, 0.0, 1.0, out=v)
+    v *= bins - 1
+    ix = v.astype(np.uint16 if bins <= 65536 else np.intp)
+    cdf = np.cumsum(np.bincount(ix, minlength=bins), dtype=np.float64)
+    cdf /= cdf[-1]
+    return ix, cdf
+
+
 def histogram_index(
     values: np.ndarray, mask: np.ndarray, bins: int = 4096, key: str = "histogram"
 ) -> np.ndarray:
@@ -39,6 +75,15 @@ def histogram_index(
     if not np.any(mask):
         return out
     v = values[mask]
+    if (
+        v.dtype == np.float64
+        and v.ndim == 1
+        and not tone.in_session()
+        and 0 < bins <= 65536
+    ):
+        ix, cdf = histogram_bins(v, bins)
+        out[mask] = tone.levels(cdf)[ix]
+        return out
     curve = tone.stat(key, lambda: _equalize_curve(v, bins))
     if curve is None:
         out[mask] = tone.levels(np.ones(v.shape))
@@ -52,7 +97,7 @@ def histogram_index(
 
 
 def _equalize_curve(v: np.ndarray, bins: int) -> tuple[float, float, np.ndarray] | None:
-    vmin, vmax = np.percentile(v, 0.5), np.percentile(v, 99.5)
+    vmin, vmax = np.percentile(v, (0.5, 99.5))
     if vmax <= vmin:
         return None
     scaled = np.clip((v - vmin) / (vmax - vmin), 0.0, 1.0)
@@ -83,7 +128,20 @@ def log_tone(density: np.ndarray, lo: float = 1.0, hi: float = 99.5, key: str = 
 
 
 def to_uint8(rgb: np.ndarray) -> np.ndarray:
-    return np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
+    """Round to nearest even as before, with a bounded floating-point scratch buffer."""
+    if not rgb.ndim or rgb.dtype not in (np.float32, np.float64):
+        return np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
+    if rgb.dtype == np.float64 and rgb.flags.c_contiguous and rgb.size >= 262144:
+        from ._pixels import quantize
+
+        return quantize(rgb.reshape(-1)).reshape(rgb.shape)
+    out = np.empty(rgb.shape, dtype=np.uint8)
+    rows = max(1, (1024 * 1024) // max(1, rgb[0:1].nbytes))
+    for y in range(0, len(rgb), rows):
+        block = rgb[y : y + rows] * 255.0
+        np.rint(block, out=block)
+        np.clip(block, 0, 255, out=out[y : y + rows], casting="unsafe")
+    return out
 
 
 def downsample(rgb: np.ndarray, factor: int) -> np.ndarray:

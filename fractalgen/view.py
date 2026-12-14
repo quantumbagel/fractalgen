@@ -123,8 +123,20 @@ class View:
             hh = hw / aspect
         return hw, hh
 
-    def plane(self, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
-        """Return (real, imag) meshgrids, row 0 at the top."""
+    def plane(
+        self,
+        width: int,
+        height: int,
+        *,
+        rows: slice = slice(None),
+        sparse: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return (real, imag) meshgrids, row 0 at the top.
+
+        Slice the global axes, not separate linspaces per strip: even a one-ulp
+        change to a coordinate can alter a chaotic orbit. With ``sparse`` the
+        unrotated axes are broadcastable (1, W) and (H, 1) arrays.
+        """
         hw, hh = self.extents(width, height)
         c = self.center
         if not self.rotation:
@@ -136,10 +148,18 @@ class View:
                 if height < 2
                 else np.linspace(c.imag + hh, c.imag - hh, height, dtype=np.float64)
             )
-            return np.meshgrid(re_, im_)
-        u = _axis_linspace(0.0, hw, width) if width < 2 else np.linspace(-hw, hw, width, dtype=np.float64)
-        v = _axis_linspace(0.0, hh, height) if height < 2 else np.linspace(hh, -hh, height, dtype=np.float64)
-        U, V = np.meshgrid(u, v)
+            return np.meshgrid(re_, im_[rows], sparse=sparse)
+        u = (
+            _axis_linspace(0.0, hw, width)
+            if width < 2
+            else np.linspace(-hw, hw, width, dtype=np.float64)
+        )
+        v = (
+            _axis_linspace(0.0, hh, height)
+            if height < 2
+            else np.linspace(hh, -hh, height, dtype=np.float64)
+        )
+        U, V = u[None, :], v[rows, None]
         th = math.radians(self.rotation)
         ct, st = math.cos(th), math.sin(th)
         return c.real + U * ct - V * st, c.imag + U * st + V * ct

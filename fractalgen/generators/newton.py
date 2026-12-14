@@ -6,8 +6,8 @@ from typing import Any
 
 import numpy as np
 
+from .. import fieldcache, progress, tone
 from ..color import hsv_to_rgb
-from .. import progress, tone
 from .base import generator
 
 _CINEMATIC_HUES: dict[int, np.ndarray] = {
@@ -48,31 +48,67 @@ def _color_newton_power(
     cine_hue_base: float,
     cine_hue_span: float,
 ) -> np.ndarray:
-    tmax = tone.stat("newton.tmax", lambda: max(float(iters.max()), 1.0))
+    # Root and iteration count are integers. Evaluate the expensive color
+    # functions once per pair, unless that would make a large or sparse table.
+    count = int(iters.max()) + 1
+    tmax = tone.stat("newton.tmax", lambda: max(float(count - 1), 1.0))
+    table = power * count < min(65536, iters.size)
+    if table:
+        roots = np.arange(power, dtype=np.int32)[:, None]
+        steps = np.arange(count, dtype=np.float64)[None, :]
+    else:
+        roots, steps = root_ix, iters
     if style == "cinematic":
         if hues is not None:
             if hues.size < 1:
                 raise ValueError("hues must be a non-empty list")
-            h = hues[root_ix % hues.size]
+            h = hues[roots % hues.size]
         elif power in _CINEMATIC_HUES:
-            h = _CINEMATIC_HUES[power][root_ix]
+            h = _CINEMATIC_HUES[power][roots]
         else:
-            h = np.mod(cine_hue_base + root_ix.astype(np.float64) / power * cine_hue_span, 1.0)
-        t = 1.0 - tone.levels(1.0 - np.clip(iters / tmax, 0.0, 1.0))  # levels act on brightness
+            h = np.mod(
+                cine_hue_base + roots.astype(np.float64) / power * cine_hue_span, 1.0
+            )
+        t = 1.0 - tone.levels(
+            1.0 - np.clip(steps / tmax, 0.0, 1.0)
+        )  # levels act on brightness
         shade = cine_shade_lo + cine_shade_hi * (1.0 - t) ** cine_shade_pow
-        shade *= cine_cos_base + cine_cos_amp * np.cos(iters * cine_cos_freq)
-        if zr is not None and zi is not None:
-            r = np.sqrt(zr * zr + zi * zi)
-            shade = shade * (cine_rad_lo + cine_rad_hi * np.exp(-cine_rad_decay * r))
+        shade *= cine_cos_base + cine_cos_amp * np.cos(steps * cine_cos_freq)
         s = cine_sat_lo + cine_sat_hi * t
         h = np.mod(h + cine_hue_iter * t, 1.0)
-        return hsv_to_rgb(h, s, np.clip(shade, 0.0, 1.0))
+        if zr is not None and zi is not None:
+            radial = zr * zr + zi * zi
+            np.sqrt(radial, out=radial)
+            radial *= -cine_rad_decay
+            np.exp(radial, out=radial)
+            radial *= cine_rad_hi
+            radial += cine_rad_lo
+            if table:
+                from .._pixels import shade_basins
 
-    h = root_ix.astype(np.float64) / power
-    shade = classic_shade_lo + classic_shade_hi * tone.levels(1.0 - np.clip(iters / tmax, 0.0, 1.0)) ** classic_shade_pow
+                # HSV is linear in V after clipping. Factor out the radial
+                # term without moving the clip before the multiplication.
+                colors = hsv_to_rgb(h, s, np.ones_like(shade))
+                return shade_basins(colors, shade[0], radial, root_ix, iters)
+            shade *= radial
+        colors = hsv_to_rgb(h, s, np.clip(shade, 0.0, 1.0))
+        return colors[root_ix, iters.astype(np.intp)] if table else colors
+
+    h = roots.astype(np.float64) / power
+    shade = (
+        classic_shade_lo
+        + classic_shade_hi
+        * tone.levels(1.0 - np.clip(steps / tmax, 0.0, 1.0)) ** classic_shade_pow
+    )
     s = np.full_like(h, classic_sat)
-    h = np.mod(h + classic_hue_iter * (iters / tmax), 1.0)
-    return hsv_to_rgb(h, s, shade)
+    h = np.mod(h + classic_hue_iter * (steps / tmax), 1.0)
+    colors = hsv_to_rgb(h, s, shade)
+    if not table:
+        return colors
+    from .._pixels import expand
+
+    labels = root_ix.astype(np.uint16) * count + iters.astype(np.uint16)
+    return expand(colors.reshape(-1, 3), labels)
 
 
 def _newton_basins(zr0: np.ndarray, zi0: np.ndarray, power: int, max_iter: int, tol: float):
@@ -90,6 +126,7 @@ def _newton_basins(zr0: np.ndarray, zi0: np.ndarray, power: int, max_iter: int, 
 
 @generator(
     "newton",
+    owns_rgb=True,
     choices={"style": ["classic", "cinematic"]},
     category="newton",
     uses_view=True,
@@ -178,12 +215,22 @@ def newton(
         raise ValueError(f"power must be >= 2, got {power}")
     if hues is not None and len(hues) < 1:
         raise ValueError("hues must be a non-empty list")
-    zr, zi = ctx.plane()
+    key = fieldcache.ctx_key(ctx, "newton", power=power, max_iter=max_iter, tol=tol)
+    zr, zi = (
+        ctx.view.plane(ctx.width, ctx.height, sparse=True)
+        if style == "cinematic"
+        else (None, None)
+    )
 
     def run(a, b):
         return _newton_basins(a, b, power, max_iter, tol)
 
-    root_ix, iters = ctx.strips(run, zr, zi)
+    def field():
+        if zr is not None and ctx.view.rotation:
+            return ctx.strips(run, zr, zi)
+        return ctx.plane_strips(run)
+
+    root_ix, iters = fieldcache.cached(key, field, owned=True)
     hue_arr = np.array(hues, dtype=np.float64) if hues is not None else None
     return _color_newton_power(
         root_ix,
@@ -302,7 +349,10 @@ def newton_poly(
     def run(a, b):
         return _poly_newton(a, b, coeff_arr, max_iter, tol)
 
-    zf, iters = ctx.strips(run, zr, zi)
+    key = fieldcache.ctx_key(
+        ctx, "newton_poly", coeffs=coeff_arr.tolist(), max_iter=max_iter, tol=tol
+    )
+    zf, iters = fieldcache.cached(key, lambda: ctx.strips(run, zr, zi), owned=True)
     hue = (np.angle(zf) + np.pi) / (2.0 * np.pi)
     basin = np.mod(np.round(hue * basin_scale), n_roots)
     h = hue_table[basin.astype(np.int32)]

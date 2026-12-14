@@ -103,6 +103,11 @@ class _Session:
         self.clipped = 0.0  # largest share of a replayed stretch's input that fell outside its range
 
 
+def in_session() -> bool:
+    """Recording and replay must see every statistic, even on a field-cache hit."""
+    return _session.get() is not None
+
+
 def clipped(fraction: float) -> None:
     """Report the share of values a replayed stretch had to clip (tone mappers call this).
 

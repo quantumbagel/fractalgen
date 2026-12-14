@@ -129,14 +129,31 @@ class RenderContext:
         ``arrays`` must all be (H, W[, ...]); the result (array or tuple of
         arrays) is reassembled to full height.
         """
-        height = int(arrays[0].shape[0])
-        bounds = _strip_bounds(height, self.n_strips)
-        if len(bounds) <= 1:
+        if self.n_strips <= 1:
             return fn(*arrays, **kwargs)
+        return self._assemble(
+            arrays[0].shape[0],
+            self.n_strips,
+            lambda rows: fn(*(a[rows] for a in arrays), **kwargs),
+        )
+
+    def plane_strips(self, fn: Callable[..., Any]) -> Any:
+        """Generate coordinates only for the active strip, never two full meshes first."""
+        return self._assemble(
+            self.height,
+            self.n_strips,
+            lambda rows: fn(*self.view.plane(self.width, self.height, rows=rows)),
+        )
+
+    @staticmethod
+    def _assemble(height: int, strips: int, run: Callable[[slice], Any]) -> Any:
+        bounds = _strip_bounds(height, strips)
+        if len(bounds) <= 1:
+            return run(slice(None))
         full: Any = None
         for y0, y1 in bounds:
             with progress.span(y0 / height, y1 / height):
-                piece = fn(*(a[y0:y1] for a in arrays), **kwargs)
+                piece = run(slice(y0, y1))
             if full is None:
                 full = _alloc(height, piece)
             _place(full, y0, y1, piece)

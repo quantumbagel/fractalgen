@@ -18,10 +18,11 @@ from typing import Any, Callable
 
 import numpy as np
 
+from .. import fieldcache
 from ..color import histogram_index, hsv_to_rgb
 from ..expr import compile_expr
-from ..params import to_complex
 from ..loader import section
+from ..params import to_complex
 from ..registry import Registry
 from .base import generator
 
@@ -143,9 +144,16 @@ def _color_domain(
     phase = np.angle(w_work)
     h = (phase + np.pi) / (2.0 * np.pi)
     logm = np.log(mag + 1e-12)
-    ridges = contour_lo + contour_hi * (0.5 + 0.5 * np.cos(2.0 * np.pi * logm / contour_period))
-    checker = checker_lo + checker_hi * np.sign(np.sin(checker_scale * w_work.real) * np.sin(checker_scale * w_work.imag))
-    v = np.clip(ridges * checker * (mag**mag_pow / (1.0 + mag**mag_pow) * mag_scale), 0.0, 1.0)
+    ridges = contour_lo + contour_hi * (
+        0.5 + 0.5 * np.cos(2.0 * np.pi * logm / contour_period)
+    )
+    checker = checker_lo + checker_hi * np.sign(
+        np.sin(checker_scale * w_work.real) * np.sin(checker_scale * w_work.imag)
+    )
+    brightness = mag**mag_pow
+    v = np.clip(
+        ridges * checker * (brightness / (1.0 + brightness) * mag_scale), 0.0, 1.0
+    )
     s = np.clip(sat_lo + sat_hi * (1.0 - 1.0 / (1.0 + mag * sat_mag_scale)), 0.35, 1.0)
     rgb = hsv_to_rgb(h, s, v)
     fill = (~finite) | ~np.all(np.isfinite(rgb), axis=-1)
@@ -158,13 +166,13 @@ def _color_domain(
             sat_lo=sat_lo,
             sat_hi=sat_hi,
         )
-        rgb = np.array(rgb, copy=True)
         rgb[fill] = inf_rgb
     return rgb
 
 
 @generator(
     "domain_color",
+    owns_rgb=True,
     choices={"kind": DOMAIN.names},
     category="domain",
     uses_view=True,
@@ -219,23 +227,33 @@ def domain_color(
     """A complex function painted as color: hue shows direction and brightness shows size."""
     if not np.isfinite(float(contour_period)) or float(contour_period) <= 0.0:
         raise ValueError(f"contour_period must be > 0, got {contour_period!r}")
-    zr, zi = ctx.plane()
     kw = dict(expr_params or {})
-    w = _eval_domain(zr, zi, kind, expr, kw)
-    return _color_domain(
-        w,
-        contour_lo=contour_lo,
-        contour_hi=contour_hi,
-        contour_period=contour_period,
-        checker_scale=checker_scale,
-        checker_lo=checker_lo,
-        checker_hi=checker_hi,
-        mag_pow=mag_pow,
-        mag_scale=mag_scale,
-        sat_lo=sat_lo,
-        sat_hi=sat_hi,
-        sat_mag_scale=sat_mag_scale,
-    )
+    options = {
+        "contour_lo": contour_lo,
+        "contour_hi": contour_hi,
+        "contour_period": contour_period,
+        "checker_scale": checker_scale,
+        "checker_lo": checker_lo,
+        "checker_hi": checker_hi,
+        "mag_pow": mag_pow,
+        "mag_scale": mag_scale,
+        "sat_lo": sat_lo,
+        "sat_hi": sat_hi,
+        "sat_mag_scale": sat_mag_scale,
+    }
+    # Plugins can depend on the entire input plane. Only split the known
+    # elementwise functions, and check the function itself in case of replacement.
+    if not expr and any(
+        DOMAIN.get(kind).fn is fn for fn in (_rational, _sin, _exp_inv, _poly)
+    ):
+        from dataclasses import replace
+
+        strips = max(ctx.n_strips, (ctx.pixels + 262143) // 262144)
+        return replace(ctx, n_strips=strips).plane_strips(
+            lambda x, y: _color_domain(_eval_domain(x, y, kind, expr, kw), **options)
+        )
+    w = _eval_domain(*ctx.plane(), kind, expr, kw)
+    return _color_domain(w, **options)
 
 
 @generator(
@@ -272,8 +290,6 @@ def popcorn(
     """Pickover's popcorn: rippling waves warped into each other."""
     from .. import kernels, progress
 
-    zr, zi = ctx.plane()
-
     def run(a, b):
         return kernels.popcorn_kernel(
             np.ascontiguousarray(a, dtype=np.float64),
@@ -283,7 +299,8 @@ def popcorn(
             progress.units(a.shape[0]),
         )
 
-    dx, dy = ctx.strips(run, zr, zi)
+    key = fieldcache.ctx_key(ctx, "popcorn", steps=steps, hstep=hstep)
+    dx, dy = fieldcache.cached(key, lambda: ctx.plane_strips(run), owned=True)
     ang = (np.arctan2(dy, dx) + np.pi) / (2.0 * np.pi)
     mag = np.sqrt(dx * dx + dy * dy)
     v = histogram_index(np.log1p(mag), np.isfinite(mag))

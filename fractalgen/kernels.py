@@ -16,7 +16,7 @@ import functools
 import threading
 
 import numpy as np
-from numba import njit, prange
+from numba import get_num_threads, njit, prange
 
 # numba's default (workqueue) threading layer aborts the process if two threads
 # run parallel kernels at once. The GIL used to prevent that; nogil kernels
@@ -50,13 +50,33 @@ KIND = {
 @njit(parallel=True, fastmath=True, nogil=True)
 def escape_kernel(cr, ci, max_iter, kind, jcr, jci, pk, done):
     h, w = cr.shape
-    escaped_n = np.zeros((h, w), dtype=np.float64)
-    escaped = np.zeros((h, w), dtype=np.uint8)
+    escaped_n = np.empty((h, w), dtype=np.float64)
+    escaped = np.empty((h, w), dtype=np.uint8)
     log2 = np.log(2.0)
-    for y in prange(h):
+    # Distribute adjacent rows across workers. Contiguous prange chunks otherwise
+    # leave the worker covering a long boundary running alone.
+    workers = get_num_threads()
+    rows = (h + workers - 1) // workers
+    for row in prange(rows * workers):
+        y = (row % rows) * workers + row // rows
+        if y >= h:
+            continue
         for x in range(w):
             crx = cr[y, x]
             cix = ci[y, x]
+            if kind == 0 and -1.25 < crx < 0.38 and abs(cix) < 0.66:
+                # Strict interior of the main cardioid and period-two bulb.
+                # Leave a margin for roundoff near their boundaries and cusp.
+                yy = cix * cix
+                dx = crx - 0.25
+                q = dx * dx + yy
+                if (
+                    q * (q + dx) < 0.25 * yy - 1e-12
+                    or (crx + 1.0) ** 2 + yy < 0.0625 - 1e-12
+                ):
+                    escaped_n[y, x] = 0.0
+                    escaped[y, x] = 0
+                    continue
             if kind == 1:
                 zr = crx
                 zi = cix

@@ -864,8 +864,15 @@ function mutate(src, strength) {
   return st;
 }
 
+function clearVariations() {
+  varToken++;
+  for (const v of S.variations) if (v.url) URL.revokeObjectURL(v.url);
+  S.variations = [];
+}
+
 export async function makeVariations(n = 8, strength = 0.12) {
-  const token = ++varToken;
+  clearVariations();
+  const token = varToken;
   const asp = currentAspect();
   const { w, h } = previewDims(asp, 360);
   S.variations = Array.from({ length: n }, () => ({ state: mutate(S.state, strength), url: null, error: null }));
@@ -889,7 +896,7 @@ export function pickVariation(i) {
   const v = S.variations[i];
   if (!v) return;
   for (const k of ["palette", "params"]) S.state[k] = deepClone(v.state[k]);
-  S.ui.overlay = null;
+  closeOverlay();
   commit("variation");
 }
 
@@ -904,11 +911,7 @@ export const isSlowLook = (name) => recipeInfo(name)?.category === "simulation";
 
 export function closeOverlay() {
   S.ui.pick = null;
-  if (S.ui.overlay === "variations") {
-    varToken++;
-    for (const v of S.variations) if (v.url) URL.revokeObjectURL(v.url);
-    S.variations = [];
-  }
+  if (S.ui.overlay === "variations") clearVariations();
   S.ui.overlay = null;
   emit();
 }

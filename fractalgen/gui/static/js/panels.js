@@ -7,7 +7,7 @@ import {
 } from "./controls.js";
 import {
   EFFECT_PRESETS, S, STYLE_PRESETS, addEffect, addLayer, applyEffectPreset, applyStylePreset, clearEffects, commit,
-  duplicateEffect, duplicateLayer, effectSpec, genSpec, isCutout, isModified, layerKey, layerLabel, layerTypeSpec,
+  duplicateEffect, duplicateLayer, effectSpec, emit, genSpec, isCutout, isModified, layerKey, layerLabel, layerTypeSpec,
   layerValue, loadGenerator, makeVariations, moveEffect, moveLayer, quickValue, recipeInfo, removeEffect, removeLayer,
   reorderEffect, reorderLayer, resetPath, resetView, selectLayer, setBackground, setEffect, setLayer, setPalette,
   setPath, setQuick, showError, surprise,
@@ -47,7 +47,7 @@ export function LookPanel() {
         </div>
       </div>
       <div class="btn-row">
-        <button type="button" class="btn" onClick=${() => { S.ui.overlay = "browse"; commit(null); }}>Browse looks</button>
+        <button type="button" class="btn" onClick=${() => { S.ui.overlay = "browse"; emit(); }}>Browse looks</button>
         <button type="button" class="btn" title="Random look (.)" onClick=${surprise}>Surprise me</button>
         <button type="button" class="btn accent" title="Eight random variations of this look" onClick=${() => makeVariations()}>
           Variations
@@ -58,7 +58,7 @@ export function LookPanel() {
       </${Section}>
       ${nAdv ? html`<${Section} title="More settings" count=${nAdv} open=${false}>
         <input type="search" class="filter" placeholder="Filter settings…" value=${S.ui.filter}
-          onInput=${(e) => { S.ui.filter = e.currentTarget.value; commit(null); }} />
+          onInput=${(e) => { S.ui.filter = e.currentTarget.value; emit(); }} />
         ${advanced.map(row)}
         ${coeffInfo ? html`<${Coefficients} info=${coeffInfo} />` : null}
       </${Section}>` : null}

@@ -6,8 +6,9 @@ from typing import Any
 
 import numpy as np
 
-from ..color import histogram_index
-from ..palette import sample_palette
+from .. import fieldcache, tone
+from ..color import histogram_bins, histogram_index
+from ..palette import Palette, get_palette, sample_palette
 from ..view import REF_ASPECT
 from .base import generator
 
@@ -55,6 +56,7 @@ def _color_lyapunov(exponents: np.ndarray, palette: Any) -> np.ndarray:
 @generator(
     "lyapunov",
     category="lyapunov",
+    owns_rgb=True,
     uses_view=True,
     # The plane is (a, b) = (re, im). cover keeps b spanning 3.4..4.0 at every aspect.
     default_view={"center": [3.7, 3.7], "half_width": 0.3 * REF_ASPECT, "fit": "cover"},
@@ -81,6 +83,33 @@ def lyapunov(
 
     The view's horizontal axis is the logistic r for letter A, the vertical axis r for B.
     """
-    a_grid, b_grid = ctx.plane()
-    exponents = _lyapunov_field(a_grid, b_grid, sequence, warmup, samples)
-    return _color_lyapunov(exponents, palette)
+    key = fieldcache.ctx_key(
+        ctx, "lyapunov", sequence=sequence, warmup=warmup, samples=samples
+    )
+
+    def field():
+        return ctx.plane_strips(
+            lambda a, b: _lyapunov_field(a, b, sequence, warmup, samples)
+        )
+
+    pal = get_palette(palette)
+    if tone.in_session() or type(pal) is not Palette:
+        rgb = _color_lyapunov(fieldcache.cached(key, field, owned=True), pal)
+        return rgb if type(pal) is Palette else np.array(rgb, copy=True)
+
+    def indexed():
+        exponents = field()
+        chaotic = exponents > 0
+        stable = ~chaotic
+        labels = np.empty(exponents.shape, dtype=np.uint16)
+        ix, low = histogram_bins(-exponents[stable])
+        labels[stable] = ix
+        ix, high = histogram_bins(exponents[chaotic])
+        labels[chaotic] = ix + len(low)
+        return labels, low, high
+
+    labels, low, high = fieldcache.cached((key, "bins"), indexed, owned=True)
+    values = np.concatenate((0.5 * tone.levels(low), 0.5 + 0.5 * tone.levels(high)))
+    from .._pixels import expand
+
+    return expand(pal.sample(values), labels)

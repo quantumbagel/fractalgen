@@ -28,11 +28,12 @@ from typing import Any, Callable
 
 import numpy as np
 
-from ..color import histogram_index
+from .. import tone
+from ..color import histogram_bins, histogram_index
 from ..fieldcache import cached as field_cached
 from ..fieldcache import ctx_key as field_ctx_key
 from ..loader import section
-from ..palette import sample_palette
+from ..palette import Palette, get_palette, sample_palette
 from ..registry import Registry
 from .base import generator
 
@@ -173,6 +174,7 @@ def escape_field(
 @generator(
     "escape_time",
     category="escape-time",
+    owns_rgb=True,
     uses_view=True,
     param_docs={
         "formula": "Which fractal to draw.",
@@ -209,12 +211,28 @@ def escape_time(
     fkey = field_ctx_key(ctx, "escape_field", formula=formula, max_iter=max_iter, c=c, k=k)
 
     def _field() -> tuple[np.ndarray, np.ndarray]:
-        cr, ci = ctx.plane()
-        return ctx.strips(lambda a, b: escape_field(a, b, max_iter, formula, c, k), cr, ci)
+        return ctx.plane_strips(
+            lambda a, b: escape_field(a, b, max_iter, formula, c, k)
+        )
 
-    n, esc = field_cached(fkey, _field)
-    esc = np.asarray(esc, dtype=bool)
-    _suggest_detail(n, esc, int(max_iter))
+    def raw():
+        return field_cached(fkey, _field, owned=True)
+
+    pal = get_palette(palette)
+    if coloring == "histogram" and type(pal) is Palette and not tone.in_session():
+        from .._pixels import expand
+
+        labels, cdf, late = field_cached(
+            (fkey, "bins"), lambda: _index_escape(*raw(), max_iter), owned=True
+        )
+        _suggest_detail(late, int(max_iter))
+        colors = np.empty((len(cdf) + 1, 3), dtype=np.float64)
+        colors[0] = interior
+        colors[1:] = pal.sample(np.power(tone.levels(cdf), gamma), cyclic=cyclic)
+        return expand(colors, labels)
+
+    n, esc = raw()
+    _suggest_detail(_late_fraction(n[esc], max_iter), int(max_iter))
     if coloring == "smooth":
         t = np.where(esc, n * density, 0.0)
         cyclic = True
@@ -222,17 +240,43 @@ def escape_time(
         t = histogram_index(n, esc)
     else:
         raise ValueError(f"coloring must be 'histogram' or 'smooth', got {coloring!r}")
-    rgb = sample_palette(palette, np.power(t, gamma), cyclic=cyclic)
+    rgb = pal.sample(np.power(t, gamma), cyclic=cyclic)
+    if type(pal) is not Palette:
+        rgb = np.array(rgb, copy=True)
     rgb[~esc] = np.array(interior, dtype=np.float64)
     return rgb
 
 
-def _suggest_detail(n: np.ndarray, esc: np.ndarray, max_iter: int) -> None:
+def _index_escape(n: np.ndarray, esc: np.ndarray, max_iter: int):
+    """Store only the bin id per pixel, plus a small palette-independent CDF."""
+    v = n[esc]
+    late = _late_fraction(v, max_iter)
+    # Beyond the RGB cache limit, even a single extra temporary
+    # vector costs tens to hundreds of MiB. Partition in place.
+    if v.size >= 5_000_000:
+        from .._pixels import escape_labels
+
+        lo, hi = np.percentile(v, (0.5, 99.5), overwrite_input=True)
+        del v
+        if hi <= lo:
+            return esc.astype(np.uint16), np.ones(1), late
+        labels, counts = escape_labels(n, esc, lo, hi)
+        cdf = np.cumsum(counts)
+        return labels, cdf / cdf[-1], late
+    ix, cdf = histogram_bins(v)
+    # Reserve zero for the interior (not affected by tone or gamma).
+    labels = np.zeros(n.shape, dtype=np.uint16)
+    labels[esc] = ix + 1
+    return labels, cdf, late
+
+
+def _late_fraction(escaped: np.ndarray, max_iter: int) -> float:
+    return float(np.mean(escaped > 0.5 * int(max_iter))) if escaped.size else 0.0
+
+
+def _suggest_detail(late: float, max_iter: int) -> None:
     """Deep zooms need more iterations: when most escaping points only just escape, the
     edges of the set are being cut off, so suggest doubling (no built-in look comes close)."""
-    if not esc.any():
-        return
-    late = float(np.mean(n[esc] > 0.5 * max_iter))
     if late > 0.15:
         from .. import hints
 
@@ -246,6 +290,7 @@ TRAPS = {"rings": 0, "cross": 1, "circle": 2, "point": 3}
 @generator(
     "orbit_trap",
     category="escape-time",
+    owns_rgb=True,
     uses_view=True,
     param_docs={
         "max_iter": "More gives richer detail, but takes longer.",
@@ -276,17 +321,15 @@ def orbit_trap(
     fkey = field_ctx_key(ctx, "orbit_trap", max_iter=max_iter, trap=trap)
 
     def _field() -> np.ndarray:
-        cr, ci = ctx.plane()
-
         def run(a, b):
             return kernels.orbit_trap_kernel(
                 np.ascontiguousarray(a, dtype=np.float64), np.ascontiguousarray(b, dtype=np.float64),
                 int(max_iter), TRAPS[trap], progress.units(a.shape[0]),
             )
 
-        return ctx.strips(run, cr, ci)
+        return ctx.plane_strips(run)
 
-    d = field_cached(fkey, _field)
+    d = field_cached(fkey, _field, owned=True)
     t = histogram_index(-np.log(d), np.ones_like(d, dtype=bool))
     rgb = sample_palette(palette, np.power(t, gamma), cyclic=True)
     rgb *= floor + (1.0 - floor) * np.power(t, shade_gamma)[..., None]

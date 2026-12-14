@@ -290,11 +290,12 @@ fg.save_image("dragon.png", rgb)
 ```sh
 python -m unittest discover tests   # unit tests and thumbnail smoke renders
 python tools/parity.py BASELINE_DIR # verify output against reference baselines
+python tools/benchmark.py           # render, recolor, CPU time, peak RSS and frame hashes
 python tools/gui_check.py --all     # browser GUI test (requires playwright)
 python -m fractalgen doctor         # verify dependencies and test render
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [CHANGELOG.md](CHANGELOG.md) for release notes.
+See [rendering benchmarks](docs/performance.md) for measurements and how to compare two checkouts, [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## License
 

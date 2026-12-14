@@ -40,11 +40,13 @@ List items may carry an ``id`` (the page's own key); it is ignored.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
 import math
 import os
+import re
 import shlex
 import shutil
 import string
@@ -184,6 +186,18 @@ def _font_names() -> list[str]:
 def catalog() -> dict[str, Any]:
     from ..engine import PRESETS
 
+    # Many recipes share a TOML file. Resolve each source once per catalog,
+    # not across requests (saves, plugins and symlinks can change the result).
+    custom_dir = CUSTOM_DIR.resolve()
+    sources: dict[str, bool] = {}
+
+    def is_custom(source: str) -> bool:
+        if not source:
+            return False
+        if source not in sources:
+            sources[source] = Path(source).resolve().is_relative_to(custom_dir)
+        return sources[source]
+
     gens = {}
     for name in GENERATORS:
         g = GENERATORS.get(name)
@@ -214,7 +228,7 @@ def catalog() -> dict[str, Any]:
         "recipes": [
             {"name": n, "generator": r.generator, "description": r.description, "tags": list(r.tags),
              "category": GENERATORS.get(r.generator).category if r.generator in GENERATORS else "misc",
-             "custom": bool(r.source) and Path(r.source).resolve().is_relative_to(CUSTOM_DIR.resolve())}
+             "custom": is_custom(r.source)}
             for n, r in RECIPES.items()
         ],
         "palettes": [
@@ -661,6 +675,39 @@ def _thumb_path(recipe_name: str, orient: str) -> Path:
     return _cache_root() / f"{key}_{w}x{h}.png"
 
 
+# Fixed-size thumbnails: allow both orientations of the built-in gallery
+# plus room for custom recipes. Only prune files with our exact cache names.
+_THUMB_LIMIT = 512
+_THUMB_FILE = re.compile(r"[0-9a-f]{64}_(?:192x108|108x192)[.]png")
+
+
+def _store_thumb(path: Path, data: bytes) -> None:
+    root = path.parent
+    root.mkdir(parents=True, exist_ok=True)
+    # HTTP readers must never cache a partial PNG.
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
+            temp = Path(tmp.name)
+            tmp.write(data)
+        temp.replace(path)
+    except OSError:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+        raise
+
+    # DirEntry avoids a stat per PNG below the limit. Evict in batches so
+    # sorting by age isn't necessary on every miss once the cache fills.
+    with os.scandir(root) as entries:
+        files = [e for e in entries if e.name != path.name and _THUMB_FILE.fullmatch(e.name)
+                 and e.is_file(follow_symlinks=False)]
+    if len(files) >= _THUMB_LIMIT:
+        files.sort(key=lambda e: e.stat(follow_symlinks=False).st_mtime_ns)
+        remove = len(files) - _THUMB_LIMIT + max(1, _THUMB_LIMIT // 8)
+        for old in files[:remove]:
+            Path(old.path).unlink(missing_ok=True)
+
+
 class ThumbQueue:
     """Single background thread; yields to preview/export renders."""
 
@@ -690,37 +737,29 @@ class ThumbQueue:
             return True
         return self._parallel.locked()
 
-    def _pop(self) -> tuple[str, str] | None:
+    def _pop(self) -> tuple[str, str]:
         with self._cv:
             while not self._pending:
-                self._cv.wait(timeout=0.5)
-                if not self._pending:
-                    return None
+                self._cv.wait()
             key = min(self._pending, key=lambda k: self._pending[k])
             del self._pending[key]
             return key
 
     def _run(self) -> None:
         while True:
-            item = self._pop()
-            if item is None:
-                continue
-            recipe, orient = item
-            path = _thumb_path(recipe, orient)
-            if path.is_file():
-                continue
-            while self._render_busy():
-                time.sleep(0.15)
-            w, h = _thumb_dims(orient)
+            recipe, orient = self._pop()
             try:
                 while self._render_busy():
                     time.sleep(0.15)
+                path = _thumb_path(recipe, orient)
+                if path.is_file():
+                    continue
+                w, h = _thumb_dims(orient)
                 st = recipe_state(recipe, w, h)
                 rgb = state_recipe(st, recipe).render(w, h)
-                path.parent.mkdir(parents=True, exist_ok=True)
                 buf = io.BytesIO()
                 to_image(rgb).save(buf, format="PNG", compress_level=3)
-                path.write_bytes(buf.getvalue())
+                _store_thumb(path, buf.getvalue())
             except Exception:
                 traceback.print_exc()
 
@@ -794,6 +833,9 @@ class Renderer:
                     rgb = recipe.render(w, h)
             finally:
                 self.active.pop(client, None)
+            # A newer edit may have arrived during the expensive render itself.
+            if seq < self.latest[client]:
+                return None, 0.0, "", ""
             buf = io.BytesIO()
             to_image(rgb).save(buf, format="PNG", compress_level=1)
             extent = ""
@@ -973,6 +1015,23 @@ _CTYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset
            ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json"}
 
 
+def _accepts_gzip(header: str) -> bool:
+    wildcard = False
+    for item in header.lower().split(","):
+        coding, _, params = item.partition(";")
+        coding = coding.strip()
+        if coding not in ("gzip", "*"):
+            continue
+        try:
+            allowed = not params or 0 < float(params.strip().removeprefix("q=")) <= 1
+        except ValueError:
+            allowed = False
+        if coding == "gzip":  # an explicit q=0 overrides the wildcard
+            return allowed
+        wildcard = allowed
+    return wildcard
+
+
 def make_handler(renderer: Renderer, exports: Exports, thumbs: ThumbQueue | None = None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "fractalgen-gui"
@@ -980,15 +1039,37 @@ def make_handler(renderer: Renderer, exports: Exports, thumbs: ThumbQueue | None
         def log_message(self, fmt, *args):  # quiet
             pass
 
-        def _send(self, code: int, body: bytes, ctype: str, extra: dict[str, str] | None = None) -> None:
+        def _headers(self, code: int, size: int, ctype: str, extra: dict[str, str] | None = None) -> None:
             self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            for k, v in (extra or {}).items():
+            if code != 304:
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(size))
+            for k, v in {"Cache-Control": "no-store", **(extra or {})}.items():
                 self.send_header(k, v)
             self.end_headers()
+
+        def _send(self, code: int, body: bytes, ctype: str, extra: dict[str, str] | None = None) -> None:
+            self._headers(code, len(body), ctype, extra)
             self.wfile.write(body)
+
+        def _resource(self, body: bytes, ctype: str) -> None:
+            # URLs survive edits and saves. Validate the actual bytes, not just the
+            # filename or mtime. A weak validator covers both transfer encodings.
+            tag = '"' + hashlib.sha256(body).hexdigest() + '"'
+            headers = {"Cache-Control": "private, no-cache", "ETag": "W/" + tag}
+            compress = ctype.startswith("text/") or ctype in ("application/json", "image/svg+xml")
+            if compress:
+                headers["Vary"] = "Accept-Encoding"
+            validators = self.headers.get("If-None-Match", "").split(",")
+            if any(v.strip().removeprefix("W/") in (tag, "*") for v in validators):
+                self._headers(304, 0, ctype, headers)
+                return
+            if compress and len(body) >= 512 and _accepts_gzip(self.headers.get("Accept-Encoding", "")):
+                compressed = gzip.compress(body, compresslevel=3, mtime=0)
+                if len(compressed) < len(body):
+                    body = compressed
+                    headers["Content-Encoding"] = "gzip"
+            self._send(200, body, ctype, headers)
 
         def _json(self, obj: Any, code: int = 200) -> None:
             self._send(code, json.dumps(obj).encode(), "application/json")
@@ -1016,15 +1097,15 @@ def make_handler(renderer: Renderer, exports: Exports, thumbs: ThumbQueue | None
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             try:
                 if url.path in ("/", "/index.html"):
-                    self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+                    self._resource((STATIC / "index.html").read_bytes(), _CTYPES[".html"])
                 elif url.path.startswith("/static/"):
                     fp = (STATIC / url.path[len("/static/"):]).resolve()
                     if fp.is_file() and fp.is_relative_to(STATIC.resolve()) and fp.suffix in _CTYPES:
-                        self._send(200, fp.read_bytes(), _CTYPES[fp.suffix])
+                        self._resource(fp.read_bytes(), _CTYPES[fp.suffix])
                     else:
                         self._send(404, b"not found", "text/plain")
                 elif url.path == "/api/catalog":
-                    self._json(catalog())
+                    self._resource(json.dumps(catalog()).encode(), "application/json")
                 elif url.path == "/api/state":
                     self._json(recipe_state(q["recipe"], int(q.get("w", 640)), int(q.get("h", 360))))
                 elif url.path == "/api/progress":
@@ -1036,9 +1117,12 @@ def make_handler(renderer: Renderer, exports: Exports, thumbs: ThumbQueue | None
                         self._send(404, b"not found", "text/plain")
                     else:
                         path = _thumb_path(recipe, orient)
-                        if path.is_file():
+                        try:
                             data = path.read_bytes()
-                            self._send(200, data, "image/png", {"Cache-Control": "public, max-age=86400"})
+                        except FileNotFoundError:
+                            data = None
+                        if data is not None:
+                            self._resource(data, "image/png")
                         elif thumbs is not None:
                             g = RECIPES.get(recipe)
                             cat = GENERATORS.get(g.generator).category if g else ""
@@ -1059,14 +1143,13 @@ def make_handler(renderer: Renderer, exports: Exports, thumbs: ThumbQueue | None
                             if not fp.is_file():
                                 self._send(404, b"not found", "text/plain")
                             else:
-                                data = fp.read_bytes()
-                                name = fp.name
-                                self._send(
-                                    200,
-                                    data,
-                                    "application/octet-stream",
-                                    {"Content-Disposition": f'attachment; filename="{name}"'},
-                                )
+                                with fp.open("rb") as src:
+                                    self._headers(200, os.fstat(src.fileno()).st_size, "application/octet-stream",
+                                                  {"Content-Disposition": f'attachment; filename="{fp.name}"'})
+                                    try:
+                                        shutil.copyfileobj(src, self.wfile, length=64 * 1024)
+                                    except ConnectionError:  # download cancelled after headers were sent
+                                        return
                     else:
                         job = exports.status(rest)
                         self._json(job or {"status": "unknown"}, 200 if job else 404)
@@ -1128,7 +1211,7 @@ def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True, 
     renderer = Renderer()
     exports = Exports()
     thumbs = ThumbQueue(renderer, exports)
-    thumbs.warmup([r["name"] for r in catalog()["recipes"]])
+    thumbs.warmup([name for name, _ in RECIPES.items()])
     httpd: ThreadingHTTPServer | None = None
     bound = port
     for attempt in range(11):
