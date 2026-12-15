@@ -2,6 +2,7 @@
 
 import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { S } from "./store.js";
+import { request } from "./util.js";
 
 // The top bar, Look panel and gallery can all show the same thumbnail.
 // Share one poll and URL only while mounted; let HTTP revalidate on remount.
@@ -11,7 +12,7 @@ async function load(entry, path) {
   let delay = 400;
   for (let i = 0; i < 40 && entry.users; i++) {
     try {
-      const r = await fetch(path);
+      const r = await request(path, { signal: entry.controller.signal });
       if (r.status === 200) {
         const blob = await r.blob();
         if (entry.users) entry.url = URL.createObjectURL(blob);
@@ -43,7 +44,7 @@ export function Thumb({ recipe, orient: o }) {
         io.disconnect();
         entry = active.get(path);
         if (!entry || entry.catalog !== catalog) {
-          entry = { catalog, users: 1, url: null };
+          entry = { catalog, users: 1, url: null, controller: new AbortController() };
           active.set(path, entry);
           entry.ready = load(entry, path).then(() => {
             // Don't let a failed request block retries from later mounts.
@@ -61,6 +62,7 @@ export function Thumb({ recipe, orient: o }) {
       alive = false;
       io.disconnect();
       if (entry && --entry.users === 0) {
+        entry.controller.abort();
         if (active.get(path) === entry) active.delete(path);
         if (entry.url) URL.revokeObjectURL(entry.url);
       }

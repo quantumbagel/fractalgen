@@ -849,6 +849,24 @@ class Renderer:
             return buf.getvalue(), (time.perf_counter() - t0) * 1000.0, extent, boxes
 
 
+def render_export(path: Path, state: dict[str, Any], w: int, h: int, fmt: str, body: dict[str, Any]) -> None:
+    """Render a validated export in the current desktop thread or browser worker."""
+    from ..engine import RENDER_SHARE, default_n_strips
+
+    ss = int(body.get("supersample", 1))
+    with progress.span(0.0, RENDER_SHARE):
+        recipe = state_recipe(state, state.get("recipe") or "gui")
+        # Render above target resolution before averaging for smoother edges.
+        rgb = recipe.render(w * ss, h * ss, n_strips=default_n_strips(w * ss, h * ss))
+    with progress.span(RENDER_SHARE, 1.0, "saving"):
+        from ..color import downsample
+        from ..tomlout import image_meta
+
+        rgb = downsample(rgb, ss)
+        save_image(path, rgb, fmt, jpeg_quality=int(body.get("jpeg_quality", 95)),
+                   meta=image_meta(recipe, w, h))
+
+
 class Exports:
     _KEEP_DOWNLOADS = 4  # finished "download" exports kept for Download again
 
@@ -914,8 +932,6 @@ class Exports:
         fmt: str,
         body: dict[str, Any],
     ) -> None:
-        from ..engine import RENDER_SHARE, default_n_strips
-
         t0 = self.jobs[job]["_t0"]
         try:
             stem = "".join(c if c.isalnum() or c in "-_@" else "_" for c in (body.get("name") or state.get("recipe") or "gui"))
@@ -926,19 +942,7 @@ class Exports:
             else:
                 path = OUT_ROOT / "gui" / f"{stem}_{w}x{h}.{fmt}"
             with progress.tracking(self.jobs[job]["_tracker"]):
-                ss = int(body.get("supersample", 1))
-                with progress.span(0.0, RENDER_SHARE):
-                    recipe = state_recipe(state, state.get("recipe") or "gui")
-                    # Supersampling renders a bigger frame (the look is the same at every size) and
-                    # Supersampling averages down to target size, producing smoother edges and fine detail.
-                    rgb = recipe.render(w * ss, h * ss, n_strips=default_n_strips(w * ss, h * ss))
-                with progress.span(RENDER_SHARE, 1.0, "saving"):
-                    from ..color import downsample
-                    from ..tomlout import image_meta
-
-                    rgb = downsample(rgb, ss)
-                    save_image(path, rgb, fmt, jpeg_quality=int(body.get("jpeg_quality", 95)),
-                               meta=image_meta(recipe, w, h))
+                render_export(path, state, w, h, fmt, body)
             # Record elapsed seconds before updating status to ensure final timings are visible when done.
             self.jobs[job].update(seconds=time.perf_counter() - t0, path=str(path))
             self.jobs[job]["status"] = "done"

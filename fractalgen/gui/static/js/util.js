@@ -60,17 +60,21 @@ async function failure(r) {
   return new ApiError((await r.text()) || r.statusText, null, r.status);
 }
 
+// The static build installs a worker transport before the application boots.
+export let request = (...args) => fetch(...args);
+export function setTransport(transport) { request = transport; }
+
 export async function apiJson(path, body) {
   const opts = body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   };
-  const r = await fetch(path, opts);
+  const r = await request(path, opts);
   if (!r.ok) throw await failure(r);
   return r.json();
 }
 
 export async function apiRender(state) {
-  const r = await fetch("/api/render", {
+  const r = await request("/api/render", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(state),
   });
   if (r.status === 204) return { stale: true };
@@ -89,7 +93,7 @@ export async function apiRender(state) {
 }
 
 export async function apiUpload(file) {
-  const r = await fetch("/api/upload", {
+  const r = await request("/api/upload", {
     method: "POST", headers: { "X-Filename": encodeURIComponent(file.name) }, body: file,
   });
   if (!r.ok) throw await failure(r);

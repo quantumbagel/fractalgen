@@ -390,19 +390,24 @@ def reload_user_paths() -> dict[str, Any]:
     return summary
 
 
+def _load_builtins() -> None:
+    """Queue only distributed data, before any external code or overrides."""
+    _register_core_sections()
+    importlib.import_module("fractalgen.generators")
+    _note_source("builtin:generators")
+    load_toml(DATA_DIR / "palettes.toml")
+    load_toml(DATA_DIR / "presets.toml")
+    for f in sorted((DATA_DIR / "recipes").glob("*.toml")):
+        load_toml(f)
+
+
 def bootstrap(extra: Iterable[str | Path] = ()) -> list[str]:
     """Idempotently load everything. Returns the extra paths in load order."""
     global _booted
     from .recipe import finalize_recipes
 
     if not _booted:
-        _register_core_sections()
-        importlib.import_module("fractalgen.generators")
-        _note_source("builtin:generators")
-        load_toml(DATA_DIR / "palettes.toml")
-        load_toml(DATA_DIR / "presets.toml")
-        for f in sorted((DATA_DIR / "recipes").glob("*.toml")):
-            load_toml(f)
+        _load_builtins()
         _load_entry_points()
         env = os.environ.get("FRACTALGEN_PATH", "")
         for entry in filter(None, env.split(os.pathsep)):

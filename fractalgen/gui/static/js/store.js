@@ -922,6 +922,7 @@ let pollTimer = null;
 
 /** Where Save wallpaper puts the file: "download" (the browser's downloads) or "folder" (backgrounds/gui/). */
 export function exportDestination() {
+  if (S.catalog?.platform === "web") return "download";
   try { return localStorage.getItem("fractalgen.destination") === "folder" ? "folder" : "download"; } catch (_) { return "download"; }
 }
 
@@ -933,7 +934,7 @@ export function setExportDestination(d) {
 /** Hand a finished export to the browser as a download. */
 export function downloadExport(job = S.exportJob) {
   const a = document.createElement("a");
-  a.href = `/api/export/${job.id}/file`;
+  a.href = job.url || `/api/export/${job.id}/file`;
   a.download = String(job.path || "").split(/[\\/]/).pop();
   document.body.appendChild(a);
   a.click();

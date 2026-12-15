@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import multiprocessing
 import os
 import shutil
 import sys
@@ -276,6 +275,8 @@ def render_batch(
                 res = run_job(job, tracker)
             report(job, res)
     else:
+        import multiprocessing
+
         ctx = multiprocessing.get_context("spawn")
         live: list[tuple[Any, Any, Job, float, Any, Any]] = []
         queue = list(pending)

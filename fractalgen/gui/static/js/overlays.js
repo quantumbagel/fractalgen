@@ -100,12 +100,15 @@ export function ExportDialog() {
   const chosen = key === "custom" ? { w: custom.w, h: custom.h } : choices.find((c) => c.key === key);
   const running = job && (job.status === "running" || job.status === "starting");
   const mismatch = chosen && (chosen.h > chosen.w) !== (S.state.height > S.state.width);
-  const maxSs = chosen ? Math.max(1, Math.min(3, Math.floor(16384 / Math.max(chosen.w, chosen.h)))) : 1;
+  const limit = S.catalog.max_render_pixels || Infinity;
+  const pixels = chosen ? chosen.w * chosen.h : 0;
+  const aboveLimit = pixels > limit;
+  const maxSs = chosen ? Math.max(1, Math.floor(Math.min(3, Math.sqrt(limit / pixels),
+    16384 / Math.max(chosen.w, chosen.h)))) : 1;
   const quality = Math.min(ss, maxSs);
   const dest = exportDestination();
   const go = () => startExport({ width: Math.round(chosen.w), height: Math.round(chosen.h), format: fmt, name,
                                  supersample: quality, jpeg_quality: jq, destination: dest });
-  const mp = chosen ? (chosen.w * chosen.h / 1e6).toFixed(1) : 0;
   const QUALITY = [
     { value: 1, label: "Standard", title: "Renders at exactly the size you picked." },
     { value: 2, label: "Smooth", title: "Renders at twice the size and scales it down, for smoother edges and finer detail." },
@@ -116,7 +119,7 @@ export function ExportDialog() {
       <button type="button" class="btn ghost" onClick=${() => { S.ui.overlay = "save"; emit(); }}>Save as recipe…</button>
       <button type="button" class="btn ghost" onClick=${copyCli}>Copy command</button>
       <span class="grow"></span>
-      <button type="button" class="btn primary big" disabled=${running || !chosen} onClick=${go}>
+      <button type="button" class="btn primary big" disabled=${running || !chosen || aboveLimit} onClick=${go}>
         ${running ? "Rendering…" : `${dest === "download" ? "Download" : "Save"} ${chosen ? `${chosen.w}×${chosen.h}` : ""}`}</button>`}>
     <div class="size-grid">
       ${choices.map((c) => html`<button type="button" class=${`size-card${key === c.key ? " on" : ""}`} onClick=${() => setKey(c.key)}>
@@ -132,6 +135,8 @@ export function ExportDialog() {
         </span>` : html`<span class="size-dims">any size</span>`}
       </button>
     </div>
+    ${aboveLimit && html`<div class="note warn">This size exceeds the browser limit of ${limit.toLocaleString()} pixels.
+      Choose a smaller size or use the desktop renderer.</div>`}
     ${mismatch ? html`<div class="note warn">This size is ${chosen.h > chosen.w ? "portrait" : "landscape"} but the preview isn't.
       Looks frame themselves for each shape, so <button type="button" class="link"
       onClick=${() => setAspect(chosen.h > chosen.w ? "phone" : "desktop")}>preview that shape</button> first.</div>` : null}
@@ -141,13 +146,15 @@ export function ExportDialog() {
         onChange=${setFmt} /></label>
       ${fmt === "jpg" ? html`<label class="jpeg-q">JPEG quality <${Slider} value=${jq} min=${60} max=${100} step=${1} int=${true}
         onInput=${setJq} /></label>` : null}
-      <label>Save to <${Segmented} value=${dest} onChange=${setExportDestination} options=${[
+      ${S.catalog.platform !== "web" && html`<label>Save to <${Segmented} value=${dest} onChange=${setExportDestination} options=${[
         { value: "download", label: "Download", title: "Your browser saves it, usually to your Downloads folder." },
-        { value: "folder", label: "Wallpapers folder", title: "Saved in the backgrounds/gui folder of this project." }]} /></label>
+        { value: "folder", label: "Wallpapers folder", title: "Saved in the backgrounds/gui folder of this project." }]} /></label>`}
       <label class="grow">File name <input type="text" value=${name} onInput=${(e) => setName(e.currentTarget.value)} /></label>
     </div>
     <div class="muted small">${quality > 1 ? `Rendered at ${chosen.w * quality}×${chosen.h * quality} and scaled down for smoother edges. ` : ""}
-      Large sizes, higher quality and simulations take a while, but you can keep editing in the meantime.</div>
+      ${S.catalog.platform === "web"
+        ? "Rendered on this device. Available quality settings depend on the chosen size. Large images and simulations may take a while."
+        : "Large sizes, higher quality and simulations take a while, but you can keep editing in the meantime."}</div>
     ${job ? html`<${ExportStatus} job=${job} />` : null}
   </${Modal}>`;
 }
@@ -168,7 +175,7 @@ function ExportStatus({ job }) {
   }
   const name = downloadName(job.path);
   return html`<div class="export-done">
-    <img src=${`/api/export/${job.id}/file`} alt="" />
+    <img src=${job.url || `/api/export/${job.id}/file`} alt="" />
     <div class="grow">
       <div><b>${job.download ? "Downloaded" : "Saved"}</b> ${name} <span class="muted small">in ${(job.seconds || 0).toFixed(1)}s</span></div>
       ${job.download
@@ -194,7 +201,7 @@ export function SaveDialog() {
   const save = async () => {
     try {
       const info = await saveRecipe(name, overwrite);
-      setMsg({ ok: true, text: `Saved to ${info.path}` });
+      setMsg({ ok: true, text: `Saved to ${info.path}`, toml: info.toml, name: info.name });
     } catch (e) {
       setMsg({ ok: false, text: e.message });
     }
@@ -203,11 +210,15 @@ export function SaveDialog() {
       <span class="grow"></span>
       <button type="button" class="btn" onClick=${closeOverlay}>Close</button>
       <button type="button" class="btn primary" disabled=${!name || (exists && !overwrite)} onClick=${save}>Save</button>`}>
-    <p class="muted">Keeps this look as a recipe file in <code>custom/</code>. It will show up under My looks, and on the command line.</p>
+    ${S.catalog.platform === "web"
+      ? html`<p class="muted">Saves under My looks in this browser. Download a copy to keep the recipe when you clear site data. Image layers also need their original files.</p>`
+      : html`<p class="muted">Keeps this look as a recipe file in <code>custom/</code>. It will show up under My looks, and on the command line.</p>`}
     <label>Name <input type="text" value=${name} autofocus onInput=${(e) => setName(e.currentTarget.value.replace(/[^A-Za-z0-9_-]/g, "_"))}
       onKeyDown=${(e) => { if (e.key === "Enter") save(); }} /></label>
     ${exists ? html`<label class="check"><input type="checkbox" checked=${overwrite} onChange=${(e) => setOverwrite(e.currentTarget.checked)} />
       Replace the existing “${name}”</label>` : null}
+    ${msg?.toml && html`<a class="btn" download=${msg.name + ".toml"}
+      href=${"data:application/toml;charset=utf-8," + encodeURIComponent(msg.toml)}>Download recipe</a>`}
     ${msg ? html`<div class=${`note ${msg.ok ? "ok" : "error"}`}>${msg.text}</div>` : null}
   </${Modal}>`;
 }

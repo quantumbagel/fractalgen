@@ -48,9 +48,10 @@ def upsample(field: np.ndarray, width: int, height: int, order: int = 3) -> np.n
         return zoom(field, z, order=order)[:height, :width]
     # Run a 2D zoom per channel in threads, since a full 3D zoom also spline-filters the
     # 3-long channel axis, which is ~20x slower for the same result.
-    from ..parallel import _executor
+    from ..parallel import WORKERS, _executor
 
-    chans = list(_executor().map(lambda c: zoom(field[..., c], z, order=order), range(field.shape[2])))
+    channel_map = _executor().map if WORKERS > 1 else map
+    chans = list(channel_map(lambda c: zoom(field[..., c], z, order=order), range(field.shape[2])))
     return np.stack(chans, axis=-1)[:height, :width]
 
 

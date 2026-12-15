@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#quick-start">get started!</a> ·
+  <a href="docs/website.md">website</a> ·
   <a href="#examples">examples</a> ·
   <a href="#the-gui-very-cool-i-promise">interface</a> ·
   <a href="#customizing-a-render">customization</a> ·
@@ -25,6 +26,16 @@
 </p>
 
 ## Quick start
+
+**Want a standalone website?** Build the [browser edition](docs/website.md). All 129 built-in looks run on the visitor’s device. The output is a static folder you can host on GitHub Pages or any static host, with no rendering server.
+
+```sh
+python -m pip install -r requirements.txt
+python tools/build_site.py --thumbnails
+python -m http.server 8000 --bind 127.0.0.1 --directory build/site
+```
+
+Open [localhost:8000](http://localhost:8000/). For the native desktop GUI, CLI, Python plugins and 16K rendering:
 
 ```sh
 git clone https://github.com/quantumbagel/fractalgen && cd fractalgen

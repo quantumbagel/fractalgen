@@ -1,0 +1,129 @@
+"""Build a static site. Only --thumbnails requires the native render dependencies."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import sys
+import urllib.request
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "web"
+SITE = ROOT / "build/site"
+VERSION = "0.29.3"
+CDN = f"https://cdn.jsdelivr.net/pyodide/v{VERSION}/full/"
+RUNTIME = {
+    "pyodide-lock.json": "3256ffc76388de0e37f4b34d42ab484268d1afc675179ff97b2a5bb14f84ccac",
+    "pyodide.js": "718d40f1c015dd25ec724cc8fc4e2325d6a45a92ae225121ff6953f224a16f72",
+    "pyodide.asm.js": "1263f02b5b26099b96112378156f242dd98b39a8201ba7765e5fe3d455c5ce91",
+    "pyodide.asm.wasm": "e2f4ee75b325e35eb31bfb8c613d4dd5098f5502c156a97847686875b5025480",
+    "python_stdlib.zip": "4298b6ee445cb724c3973437da47789752b9e6ff4e26619026b283ec801fc46b",
+    "LICENSE": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5",
+}
+
+
+def download(folder: Path, name: str, digest: str) -> Path:
+    path = folder / name
+    if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+        return path
+    url = CDN + name
+    if name == "LICENSE":
+        url = f"https://raw.githubusercontent.com/pyodide/pyodide/{VERSION}/LICENSE"
+    print(f"Downloading {name}", flush=True)
+    with urllib.request.urlopen(url, timeout=90) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"Wrong SHA-256 for {url}; refusing to bundle it")
+    path.write_bytes(data)
+    return path
+
+
+def runtime(folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = download(folder, "pyodide-lock.json", RUNTIME["pyodide-lock.json"])
+    packages = json.loads(lock.read_bytes())["packages"]
+    assets = dict(RUNTIME)
+    pending = ["numpy", "scipy", "pillow"]
+    while pending:
+        package = packages[pending.pop()]
+        if package["file_name"] not in assets:
+            assets[package["file_name"]] = package["sha256"]
+            pending.extend(package["depends"])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda name: download(folder, name, assets[name]), assets))
+
+
+def gallery(site: Path) -> None:
+    """Render once on the build machine, never in the interactive worker."""
+    sys.path.insert(0, str(ROOT))
+    import fractalgen as fg
+    from fractalgen.color import to_image
+
+    # Do not execute plugins or include any local looks, even if they shadow built-ins.
+    fg.loader._load_builtins()
+    fg.recipe.finalize_recipes()
+    folder = site / "gallery"
+    folder.mkdir(exist_ok=True)
+    files = {}
+    for name, recipe in fg.RECIPES.items():
+        if not Path(recipe.source).is_relative_to(fg.loader.DATA_DIR):
+            continue
+        print(f"Gallery: {name}", flush=True)
+        files[name] = {}
+        for orient, w, h in [("land", 192, 108), ("port", 108, 192)]:
+            rgb = recipe.render(w, h)
+            path = folder / f"{hashlib.sha256(rgb.tobytes()).hexdigest()[:24]}.png"
+            to_image(rgb).save(path)
+            files[name][orient] = "./gallery/" + path.name
+    (site / "gallery.js").write_text(
+        "export default " + json.dumps(files) + ";\n", encoding="utf-8"
+    )
+
+
+def bundle(site: Path) -> None:
+    # Ship only package sources/data, never user plugins, uploads, caches or output.
+    source = ROOT / "fractalgen"
+    static = source / "gui/static"
+    site.mkdir(parents=True, exist_ok=True)
+    for name in ("js", "vendor"):
+        shutil.copytree(static / name, site / "static" / name, dirs_exist_ok=True)
+    shutil.copyfile(static / "app.css", site / "static/app.css")
+    html = (static / "index.html").read_text(encoding="utf-8")
+    html = html.replace("/static/js/main.js", "./start.js").replace(
+        'href="/static/', 'href="./static/'
+    )
+    (site / "index.html").write_text(html, encoding="utf-8")
+    for path in WEB.glob("*.js"):
+        shutil.copyfile(path, site / path.name)
+    shutil.copyfile(ROOT / "LICENSE", site / "LICENSE")
+    (site / ".nojekyll").touch()
+    (site / "gallery.js").write_text("export default {};\n", encoding="utf-8")
+    with zipfile.ZipFile(site / "engine.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(source.rglob("*")):
+            if path.suffix in (".py", ".toml") and path.is_file():
+                archive.write(path, path.relative_to(ROOT))
+        for path in sorted(WEB.glob("*.py")):
+            archive.write(path, path.name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--thumbnails",
+        action="store_true",
+        help="pre-render the built-in gallery (recommended for hosting)",
+    )
+    args = parser.parse_args()
+    runtime(SITE / "runtime")
+    bundle(SITE)
+    if args.thumbnails:
+        gallery(SITE)
+    size = sum(p.stat().st_size for p in SITE.rglob("*") if p.is_file())
+    print(
+        f"{SITE} ({size / 2**20:.1f} MiB)\nPreview: python -m http.server 8000 --bind 127.0.0.1 --directory build/site"
+    )
