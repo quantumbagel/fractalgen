@@ -1,5 +1,18 @@
 // One WebAssembly heap per editor. Only the final encoded image crosses threads.
-let dispatch, fs, image, db;
+let dispatch, fs, image, db, gpu, mode = 'auto';
+
+function disable(reason) {
+  gpu.reason = 'WebGPU failed; using CPU';
+  console.warn(gpu.reason, reason);
+}
+
+function compute(lo, hi, op, ...args) {
+  if (op === 'reaction') {
+    args.push((f) => postMessage({ progress: lo + (hi - lo) * f, stage: 'GPU simulation' }));
+  }
+  return call(gpu.compute, op, ...args);
+}
+
 const status = (text) => postMessage({ status: text });
 
 function call(fn, ...args) {
@@ -55,14 +68,16 @@ async function init() {
   status('Loading the local WebAssembly renderer…');
   importScripts('./runtime/pyodide.js');
   const indexURL = new URL('./runtime/', location.href).href;
-  const [runtime, source, orbits, fields, particles] = await Promise.all([
+  const [runtime, source, orbits, fields, particles, adapter] = await Promise.all([
     loadPyodide({ indexURL }), fetch('./engine.zip'), import('./orbits.js'), import('./fields.js'), import('./particles.js'),
+    import('./gpu.js').then(({ createGPU }) => createGPU()).catch((e) => ({ reason: e.message })),
   ]);
+  gpu = adapter;
   if (!source.ok) throw new Error(`engine.zip: ${source.status}`);
   status('Loading image and math libraries…');
   await runtime.loadPackage(['numpy', 'scipy', 'pillow']);
   runtime.registerJsModule('web_buffers', {
-    call, binary, orbits, fields, particles,
+    call, binary, orbits, fields, particles, compute, disable,
     report: (progress, stage) => postMessage({ progress, stage }),
   });
   fs = runtime.FS;
@@ -81,7 +96,15 @@ onmessage = async ({ data: { path, payload, upload } }) => {
   try {
     if (!db && (upload || path === '/api/save')) throw new Error('Enable browser storage to save recipes and image layers.');
     if (upload) fs.writeFile('/tmp/upload', upload);
-    const result = JSON.parse(dispatch(path, JSON.stringify(payload)));
+    const frame = path === '/api/render' || path === '/api/export' || path === '/api/thumb';
+    if (path === '/api/render') mode = payload.computeMode || 'auto';
+    if (path === '/api/export') mode = payload.state?.computeMode || 'auto';
+    const body = JSON.stringify(payload);
+    const result = JSON.parse(frame && mode !== 'cpu' && !gpu.reason
+      ? await dispatch.callPromising(path, body, mode)
+      : dispatch(path, body));
+    if (path === '/api/catalog') result.gpu = { name: gpu.name, reason: gpu.reason };
+    if (path === '/api/render' && gpu.reason) result['X-GPU-Unavailable'] = '1';
     if (upload || path === '/api/save') {
       await transaction('readwrite', (store) => upload ? store.put(upload, result.path) : store.put(result.toml, result.name));
     }

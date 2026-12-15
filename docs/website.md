@@ -20,7 +20,7 @@ The first build downloads Pyodide 0.29.3, its Python standard library, NumPy, Pi
 
 ## Publish
 
-- **Static hosting:** upload the *contents* of `build/site/` including `runtime/`, `gallery/` and `engine.zip`. Keep the directory structure. Serve JavaScript as JavaScript and `.wasm` as `application/wasm`. Do not rewrite missing asset requests to `index.html`. Use HTTPS outside localhost. No API routes, database, CORS proxy, cross-origin isolation headers or server process are needed.
+- **Static hosting:** upload the _contents_ of `build/site/` including `runtime/`, `gallery/` and `engine.zip`. Keep the directory structure. Serve JavaScript as JavaScript and `.wasm` as `application/wasm`. Do not rewrite missing asset requests to `index.html`. Use HTTPS outside localhost. No API routes, database, CORS proxy, cross-origin isolation headers or server process are needed.
 - **GitHub Pages:** after the website sources and workflow are on your default branch, choose **Settings → Pages → Source → GitHub Actions**, then **Actions → Publish browser site → Run workflow**. The workflow builds the gallery, runs the Chromium smoke test, and deploys only `build/site/`. It does not run on push. Enabling and running it publishes the site according to the repository's Pages visibility settings.
 
 Do not host a checkout as the web root. The generated artifact is ignored by Git; only the source and build instructions belong in version control. Use a clean build directory when publishing.
@@ -30,6 +30,18 @@ Do not host a checkout as the web root. The generated artifact is ignored by Git
 `web/start.js` installs a local request transport before starting the same Preact editor used by the desktop GUI. The main thread handles the interface, queues work, discards superseded preview requests and starts downloads from object URLs. `web/worker.js` runs `web/backend.py` with Pyodide, which reuses the package's registry, recipe resolution, tone mapping, layers, effects, image metadata and export code. No Python HTTP server is started.
 
 Numba cannot compile machine code in the browser. The browser-only `web/numba.py` keeps the decorators importable; `web/orbits.*`, `web/fields.*` and `web/particles.*` install the hot loops using JavaScript typed views of WebAssembly memory and NumPy. Unmodified Python code remains available as a fallback. The worker releases borrowed buffers after each synchronous call, then transfers the encoded image to the editor. No GPU or shared-memory threads are required.
+
+## Hardware acceleration
+
+Open **More (⋯) → Renderer**. The choice is stored in this browser and applies to previews and downloads. It is not part of the recipe or shared link. Switching modes clears the worker's RGB, field, simulation and exposure caches.
+
+- **Auto (WebGPU)** is the default. It accelerates all nine built-in polynomial/folded escape formulas, power Newton basins and scalar Gray–Scott simulations (including the three-phase blend). Small fields, high-precision zooms, sensitive Newton parameters, unsupported generators and oversized GPU buffers use the existing CPU kernels. The CPU recalculates individual ambiguous orbit results in double precision. This is a numerical safeguard, not a bitwise equivalence guarantee.
+- **GPU + Physarum** also accelerates the slime-mold simulation. Rounding can change the decisions of individual agents and therefore the network grown from the same seed. This is intentionally opt-in.
+- **CPU (float64)** keeps the original browser math. Choose this to reproduce a CPU-rendered look. The menu and export result report `WebGPU` when a GPU dispatch actually contributed to the frame; `CPU / cache` also covers reuse of previously computed fields without a new dispatch.
+
+Use HTTPS or localhost. GPU rendering needs a hardware WebGPU adapter in a dedicated worker and WebAssembly JavaScript Promise Integration (JSPI) for asynchronous readback. The menu reports a reason if the browser lacks support or only exposes a software adapter. If a GPU operation fails, the worker discards the affected caches and retries the frame on the CPU. Reload to try the GPU again.
+
+`web/gpu.js` manages the device. `web/gpu_orbits.js`, `web/gpu_reaction.js` and `web/gpu_physarum.js` contain the WGSL compute kernels. Only the numerical fields move to the GPU: the shared recipe, exposure, coloring, layer, post and export paths still run in the worker. GPU buffers use float32 and are released after readback. [Browser measurements](performance.md#browser-webgpu) compare latency and output differences.
 
 ### Storage and privacy
 
@@ -50,6 +62,9 @@ python -m pip install playwright
 python -m playwright install chromium-headless-shell
 python tools/site_check.py
 python tools/site_check.py --all
+# Optional: requires real WebGPU hardware and JSPI
+python tools/gpu_check.py
+python tools/gpu_check.py --benchmark
 ```
 
 The unit suite includes native-versus-JavaScript kernel checks when Node is available. Node is not part of the website. `site_check.py` serves the built files under `/site/`, checks for backend or external requests, opens the gallery, exercises previews and the export limit, restores an image-layer recipe after reload and downloads supersampled PNG and JPEG images with networking disabled. Set `CHROMIUM_PATH` to use an existing Chromium executable. `--all` additionally checks that all shipped recipes produce nonblank frames in the browser; simulations can take many minutes in total.

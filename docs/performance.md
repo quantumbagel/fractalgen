@@ -10,20 +10,20 @@ Baseline `7f0e4c8`, macOS arm64, Python 3.13, NumPy 2.4.4, Numba 0.68.1 (8 threa
 - **Edit:** three different palettes, or tone curves when the generator has no palette. RGB cache misses, but the underlying field may be reused. Not a new view or orbit calculation.
 - **Peak:** process high-water RSS in MiB including imports, first use, conversions and edits. Rows marked † also include PNG export. Each cell is before → after.
 
-| Recipe | Size | Render ms | Process CPU ms (render) | Edit ms | Peak MiB |
-| --- | --- | ---: | ---: | ---: | ---: |
-| `mandelbrot_cosmic` | 1920×1080 | 187 → 38 | 561 → 133 | 94 → 5.2 | 614 → 474 |
-| `mandelbrot_cosmic` | 3840×2160 | 741 → 138 | 2260 → 546 | 356 → 6.4 | 1325 → 605 |
-| `mandelbrot_cosmic` † | 7680×4320 | 3555 → 571 | 9729 → 2214 | 3472 → 21.9 | 4421 → 1651 |
-| `mandelbrot_seahorse` | 1280×720 | 90 → 52 | 311 → 300 | 42 → 2.4 | 351 → 306 |
-| `julia_dragon` | 1290×2796 | 362 → 163 | 856 → 827 | 171 → 9.2 | 960 → 702 |
-| `burning_ship_cathedral` † | 1280×720 | 160 → 90 | 426 → 451 | 43 → 2.9 | 363 → 290 |
-| `newton_sextic` | 1920×1080 | 232 → 134 | 899 → 772 | 247 → 18.4 | 736 → 452 |
-| `newton_quartic` † | 1920×1080 | 150 → 59 | 434 → 335 | 165 → 7.2 | 705 → 466 |
-| `lyapunov_ab` | 1280×720 | 271 → 253 | 1483 → 1506 | 270 → 2.6 | 375 → 292 |
-| `lyapunov_logistic` † | 1920×1080 | 665 → 666 | 4047 → 4126 | 681 → 5.5 | 638 → 445 |
-| `domain_exp` | 1920×1080 | 187 → 103 | 187 → 103 | 188 → 104 | 774 → 412 |
-| `sandpile` | 640×360 | 6392 → 918 | 6392 → 917 | 8.1 → 3.5 | 185 → 164 |
+| Recipe                     | Size      |  Render ms | Process CPU ms (render) |     Edit ms |    Peak MiB |
+| -------------------------- | --------- | ---------: | ----------------------: | ----------: | ----------: |
+| `mandelbrot_cosmic`        | 1920×1080 |   187 → 38 |               561 → 133 |    94 → 5.2 |   614 → 474 |
+| `mandelbrot_cosmic`        | 3840×2160 |  741 → 138 |              2260 → 546 |   356 → 6.4 |  1325 → 605 |
+| `mandelbrot_cosmic` †      | 7680×4320 | 3555 → 571 |             9729 → 2214 | 3472 → 21.9 | 4421 → 1651 |
+| `mandelbrot_seahorse`      | 1280×720  |    90 → 52 |               311 → 300 |    42 → 2.4 |   351 → 306 |
+| `julia_dragon`             | 1290×2796 |  362 → 163 |               856 → 827 |   171 → 9.2 |   960 → 702 |
+| `burning_ship_cathedral` † | 1280×720  |   160 → 90 |               426 → 451 |    43 → 2.9 |   363 → 290 |
+| `newton_sextic`            | 1920×1080 |  232 → 134 |               899 → 772 |  247 → 18.4 |   736 → 452 |
+| `newton_quartic` †         | 1920×1080 |   150 → 59 |               434 → 335 |   165 → 7.2 |   705 → 466 |
+| `lyapunov_ab`              | 1280×720  |  271 → 253 |             1483 → 1506 |   270 → 2.6 |   375 → 292 |
+| `lyapunov_logistic` †      | 1920×1080 |  665 → 666 |             4047 → 4126 |   681 → 5.5 |   638 → 445 |
+| `domain_exp`               | 1920×1080 |  187 → 103 |               187 → 103 |   188 → 104 |   774 → 412 |
+| `sandpile`                 | 640×360   | 6392 → 918 |              6392 → 917 |   8.1 → 3.5 |   185 → 164 |
 
 **Limits and tradeoffs:** an 8K float64 RGB result alone is 759 MiB. 8K Mandelbrot PNG saving still took 628 ms (753 ms before), and file size was effectively unchanged at 4.34 MB. PNG saving includes conversion, compression, metadata and atomic replacement. Lyapunov orbit computation remains expensive; its **edit** CPU time fell from 4075 to 5.5 ms at 1080p, not its render CPU time. Burning Ship used slightly more process CPU despite lower latency. First calls include compiling or loading code: 8K Mandelbrot fell from 5.86 to 2.43 s, but first-use results varied. In three additional alternating fresh processes the median first Seahorse render went from 1.42 to 1.59 s. No consistent speedup is claimed for startup. New strict pixel and sandpile kernels can write small Numba cache files; fast-math orbit kernels still compile in each process to preserve chaotic boundaries.
 
@@ -31,17 +31,34 @@ Baseline `7f0e4c8`, macOS arm64, Python 3.13, NumPy 2.4.4, Numba 0.68.1 (8 threa
 
 Local HTTP harness, 129 recipes, Node 26 for the simulated controls. HTTP figures count **response bodies**, not headers, images rendered after load or request bytes.
 
-| Workload | Before | After |
-| --- | ---: | ---: |
-| HTML, CSS, JS, catalog and one state, gzip-capable client | 300,207 B | 83,216 B |
-| Same resources, conditional reload | 300,207 B | 427 B |
-| Catalog generation median process CPU | 6.47 ms | 1.21 ms |
-| Five filter edits and opening the gallery | 12 render requests | 0 |
-| One actual parameter edit | 2 renders, 1 undo | 2 renders, 1 undo |
-| 16 MiB download, peak traced Python allocations | 16.15 MiB | 0.28 MiB |
-| 1,024 synthetic thumbnail misses | 60.93 MiB | 30.46 MiB |
+| Workload                                                  |             Before |             After |
+| --------------------------------------------------------- | -----------------: | ----------------: |
+| HTML, CSS, JS, catalog and one state, gzip-capable client |          300,207 B |          83,216 B |
+| Same resources, conditional reload                        |          300,207 B |             427 B |
+| Catalog generation median process CPU                     |            6.47 ms |           1.21 ms |
+| Five filter edits and opening the gallery                 | 12 render requests |                 0 |
+| One actual parameter edit                                 |  2 renders, 1 undo | 2 renders, 1 undo |
+| 16 MiB download, peak traced Python allocations           |          16.15 MiB |          0.28 MiB |
+| 1,024 synthetic thumbnail misses                          |          60.93 MiB |         30.46 MiB |
 
 The disk stress test writes a deterministic, high-entropy 192×108 PNG under different cache keys. The limit is 512 thumbnails, not a fixed compression ratio. Evicted entries may need rendering again. User exports are never pruned by the thumbnail cache.
+
+## Browser WebGPU
+
+These numbers compare the **browser CPU and browser GPU**, not the native renderer above. Measured in headless Chromium with `--enable-gpu` on the `apple metal-3` hardware adapter. Each cell is a median of three preview requests alternating CPU and GPU modes to invalidate caches. Includes worker messaging, numerical work, color mapping, PNG encoding and transfer to the page; excludes startup, image decoding and painting. Simulation recipes use their full shipped budgets even at preview sizes.
+
+| Recipe                     | Size    | Browser CPU |   WebGPU | Speedup | Mean absolute RGB difference (0–255) |
+| -------------------------- | ------- | ----------: | -------: | ------: | -----------------------------------: |
+| `gray_scott_coral`         | 640×360 |   24,667 ms | 1,330 ms |  18.55× |                                0.016 |
+| `physarum_biolum` (opt-in) | 640×360 |   54,494 ms | 3,430 ms |  15.89× |                               29.705 |
+| `newton_quartic`           | 960×540 |       92 ms |    58 ms |   1.60× |                                0.003 |
+| `newton_sextic`            | 960×540 |      192 ms |   137 ms |   1.40× |                                0.014 |
+| `mandelbrot_cosmic`        | 960×540 |       53 ms |    43 ms |   1.24× |                               <0.001 |
+| `julia_dragon`             | 960×540 |      120 ms |   120 ms |   1.00× |                               <0.001 |
+
+Julia's unstable boundaries required 193,498 CPU refinements out of 518,400 pixels, offsetting most of the GPU benefit. The Physarum case changed at least one channel by more than two levels on 72.2% of pixels, so Auto keeps it on CPU. These measurements are not predictions for other scenes or devices.
+
+After [building the site](website.md#build-and-preview) and installing Playwright, run `python tools/gpu_check.py --benchmark`. The check requires a hardware adapter, verifies which backend ran, compares decoded frames, tests deep-zoom fallback, downloads a GPU export and injects a failed GPU operation. The regular browser checks and unit suite do not require a GPU.
 
 ## How it works
 

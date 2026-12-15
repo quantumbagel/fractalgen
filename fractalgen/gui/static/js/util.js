@@ -85,6 +85,9 @@ export async function apiRender(state) {
   return {
     blob: await r.blob(),
     ms: Number(r.headers.get("X-Render-Ms")),
+    compute: r.headers.get("X-Compute"),
+    refined: Number(r.headers.get("X-Refined")),
+    gpuUnavailable: r.headers.has("X-GPU-Unavailable"),
     extent: r.headers.get("X-View-Extent"),
     boxes,
     hints,

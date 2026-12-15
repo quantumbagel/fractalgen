@@ -35,7 +35,9 @@ python tools/build_site.py --thumbnails
 python -m http.server 8000 --bind 127.0.0.1 --directory build/site
 ```
 
-Open [localhost:8000](http://localhost:8000/). For the native desktop GUI, CLI, Python plugins and 16K rendering:
+Open [localhost:8000](http://localhost:8000/). The website uses [WebGPU acceleration](docs/website.md#hardware-acceleration) where supported. Choose **More (⋯) → Renderer** to switch to double-precision CPU rendering or opt into GPU Physarum.
+
+For the native desktop GUI, CLI, Python plugins and 16K rendering:
 
 ```sh
 git clone https://github.com/quantumbagel/fractalgen && cd fractalgen

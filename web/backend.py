@@ -11,6 +11,8 @@ import fields
 import orbits
 import particles
 import web_buffers
+from acceleration import Accelerator, GPUError
+from pyodide.ffi import can_run_sync, run_sync
 
 from fractalgen import fieldcache, kernels, parallel, progress, simcache
 from fractalgen.color import to_image
@@ -27,6 +29,18 @@ particles.install(kernels, web_buffers.particles)
 gui.bootstrap()
 orbits.install(kernels, web_buffers.orbits, FORMULAS.get("sine_julia").step)
 renderer = gui.Renderer()
+
+
+def compute(*args):
+    # callPromising allows a synchronous generator to suspend its WASM stack
+    # through GPU readback. No PyBuffer stays borrowed across the suspension.
+    tracker = progress.current()
+    lo, hi = tracker._spans[-1] if tracker else (0.0, 1.0)
+    result = run_sync(web_buffers.compute(lo, hi, *args))
+    return None if result is None else result.to_py()
+
+
+accelerator = Accelerator(kernels, compute)
 
 
 class ExportProgress(progress.Tracker):
@@ -107,9 +121,21 @@ def request(path, body):
     raise ValueError(f"Unknown browser operation: {path}")
 
 
-def dispatch(path, payload):
+def dispatch(path, payload, mode="cpu"):
+    body = json.loads(payload)
     try:
-        return json.dumps(request(path, json.loads(payload)), allow_nan=False)
+        if path not in ("/api/render", "/api/export", "/api/thumb"):
+            return json.dumps(request(path, body), allow_nan=False)
+        accelerator.begin(mode if mode != "cpu" and can_run_sync() else "cpu")
+        try:
+            result = request(path, body)
+        except GPUError as error:
+            web_buffers.disable(str(error))
+            accelerator.begin("cpu")
+            result = request(path, body)
+        result["X-Compute"] = "WebGPU" if accelerator.used else "CPU / cache"
+        result["X-Refined"] = str(accelerator.refined)
+        return json.dumps(result, allow_nan=False)
     except MemoryError as exc:
         fieldcache.clear()
         simcache.clear()

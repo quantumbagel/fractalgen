@@ -53,6 +53,7 @@ function finish({ result, image, error }) {
       Object.assign(job, {
         status: "done",
         path: result.path,
+        compute: result["X-Compute"],
         progress: 1,
         url: URL.createObjectURL(new Blob([image], { type: result.mime })),
       });
@@ -81,7 +82,7 @@ async function localRequest(pathAndQuery, options = {}) {
   }
   if (failed) return json({ error: failed }, 500);
   if (path === "/api/progress")
-    return json({ progress: null, waiting: active?.path !== "/api/render" });
+    return json({ progress: active?.progress ?? null, waiting: active?.path !== "/api/render" });
   const upload =
     path === "/api/upload"
       ? new Uint8Array(await options.body.arrayBuffer())
@@ -158,6 +159,7 @@ try {
       root.replaceChildren();
       import("./static/js/main.js").catch((e) => fail(e.message));
     } else if (data.progress != null) {
+      if (active) active.progress = data.progress;
       if (active?.job)
         Object.assign(active.job, {
           progress: data.progress,

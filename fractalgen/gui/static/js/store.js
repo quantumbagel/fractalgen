@@ -13,6 +13,7 @@ export const S = {
   aspects: [],
   aspect: "screen", // Defaults to the current display aspect ratio
   previewSize: 960,
+  computeMode: "auto",
   modified: new Set(),
   ui: {
     tab: "look",
@@ -191,6 +192,7 @@ export function stateForApi(s = S.state, extra = {}) {
   const o = deepClone(s);
   o.seq = seq;
   o.client = clientId;
+  if (S.catalog.platform === "web") o.computeMode = S.computeMode;
   const tone = {};
   for (const op of S.catalog.tone_ops) {
     const v = o.tone?.[op.name];
@@ -489,6 +491,8 @@ export async function restoreFromHash(h) {
 
 export async function boot() {
   try {
+    const mode = localStorage.getItem("fractalgen.gpu");
+    if (["auto", "cpu", "fast"].includes(mode)) S.computeMode = mode;
     S.ui.help = localStorage.getItem("fractalgen.help") !== "0";
     const px = Number(localStorage.getItem("fractalgen.previewSize"));
     if (px) S.previewSize = clamp(px, 240, 2000);
@@ -541,6 +545,10 @@ function applyImage(res, rendered) {
   v.hints = res.hints || [];
   v.boxPos = (rendered.layers || []).map((l) => [l.x ?? 0.5, l.y ?? 0.5]);
   v.ms = res.ms;
+  v.compute = res.compute;
+  if (res.gpuUnavailable && S.catalog.gpu && !S.catalog.gpu.reason) {
+    S.catalog.gpu.reason = "GPU unavailable; using CPU";
+  }
   v.size = [rendered.width, rendered.height];
   v.error = null;
   const bg = String(rendered.background?.fill ?? "").toLowerCase();
@@ -592,6 +600,17 @@ async function renderPass() {
       emit();
     }
   }
+}
+
+export function setAcceleration(mode) {
+  S.computeMode = mode;
+  try { localStorage.setItem("fractalgen.gpu", mode); } catch (_) { /* private mode */ }
+  // A precision change isn't a recipe edit and should not enter history or shared URLs.
+  compareKey = null;
+  seq++;
+  renderToken++;
+  scheduleRender(0);
+  emit();
 }
 
 export function setPreviewSize(px) {

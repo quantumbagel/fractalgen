@@ -5,7 +5,7 @@ import { Icon } from "./icons.js";
 import { Segmented, Slider, Toggle } from "./controls.js";
 import {
   S, closeOverlay, commit, downloadExport, exportDestination, isSlowLook, setExportDestination, copyCli, currentAspect, dismissToast, emit, loadRecipe, makeVariations, orient,
-  pickVariation, revealExport, saveRecipe, setAspect, setHelp, setPreviewSize, startExport,
+  pickVariation, revealExport, saveRecipe, setAcceleration, setAspect, setHelp, setPreviewSize, startExport,
 } from "./store.js";
 import { Thumb } from "./thumbs.js";
 import { downloadName } from "./util.js";
@@ -177,7 +177,7 @@ function ExportStatus({ job }) {
   return html`<div class="export-done">
     <img src=${job.url || `/api/export/${job.id}/file`} alt="" />
     <div class="grow">
-      <div><b>${job.download ? "Downloaded" : "Saved"}</b> ${name} <span class="muted small">in ${(job.seconds || 0).toFixed(1)}s</span></div>
+      <div><b>${job.download ? "Downloaded" : "Saved"}</b> ${name} <span class="muted small">in ${(job.seconds || 0).toFixed(1)}s${job.compute ? ` · ${job.compute}` : ""}</span></div>
       ${job.download
         ? html`<div class="muted small">Check your browser's downloads.</div>`
         : html`<div class="muted small path" title=${job.path}>${job.path}</div>`}
@@ -261,6 +261,20 @@ export function Menu({ anchor }) {
       <${Slider} value=${S.previewSize} min=${240} max=${2000} step=${20} int=${true} unit="px"
         onInput=${(v) => setPreviewSize(v)} />
     </div>
+    ${S.catalog.gpu && html`<div class="dd-item static" title=${S.catalog.gpu.reason || S.catalog.gpu.name}>
+      ${S.catalog.gpu.reason ? html`<span class="muted small">CPU · ${S.catalog.gpu.reason}</span>`
+        : html`<label>Renderer <select aria-label="Renderer" value=${S.computeMode}
+            onChange=${(event) => setAcceleration(event.currentTarget.value)}>
+            <option value="auto">Auto (WebGPU)</option>
+            <option value="fast">GPU + Physarum</option>
+            <option value="cpu">CPU (float64)</option>
+          </select></label>`}
+    </div>`}
+    ${S.catalog.gpu && !S.catalog.gpu.reason && html`<div class="dd-item static muted small">
+      ${S.computeMode === "fast" ? "GPU Physarum can grow a different pattern from the same seed."
+        : S.computeMode === "auto" ? "GPU math can change fine detail. Physarum stays on CPU." : "Double precision for all looks."}
+      Last preview: ${S.view.compute || "pending"}.
+    </div>`}
     <div class="dd-item static"><${Toggle} value=${S.ui.help} onChange=${setHelp} label="Show explanations under controls" /></div>
     <div class="dd-sep"></div>
     <button type="button" class="dd-item" onClick=${() => { S.ui.overlay = "keys"; close(); }}>Keyboard shortcuts</button>
