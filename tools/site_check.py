@@ -31,6 +31,87 @@ def ready(page):
     ).inner_text()
 
 
+def check_phone(browser, url):
+    page = browser.new_page(
+        viewport={"width": 390, "height": 844},
+        device_scale_factor=3,
+        is_mobile=True,
+        has_touch=True,
+    )
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script("""navigator.canShare = () => true;
+        navigator.share = async data => {window.shared = data};""")
+    pending = []
+    page.route("**/engine.zip", lambda route: pending.append(route))
+    with page.expect_request("**/engine.zip"):
+        page.goto(url)
+    page.wait_for_selector(".launch-art")
+    gallery = page.locator(".launch-strip button")
+    expected = "mandelbrot_spiral"
+    if gallery.count():
+        gallery.filter(has=page.locator('img[alt="julia dragon"]')).tap()
+        expected = "julia_dragon"
+    pending[0].continue_()
+    page.unroute("**/engine.zip")
+    ready(page)
+    assert page.evaluate("fg.S.state.recipe") == expected
+    # A symmetric pinch must zoom without changing the center.
+    cdp = page.context.new_cdp_session(page)
+    frame = page.locator(".frame").bounding_box()
+    x, y = frame["x"] + frame["width"] / 2, frame["y"] + frame["height"] / 2
+    old = page.evaluate("fg.S.state.view")
+    for step, span in [
+        ("touchStart", 40),
+        ("touchMove", 60),
+        ("touchMove", 80),
+        ("touchEnd", 0),
+    ]:
+        points = [{"x": x + d, "y": y} for d in (-span, span)] if span else []
+        cdp.send("Input.dispatchTouchEvent", {"type": step, "touchPoints": points})
+    view = page.evaluate("fg.S.state.view")
+    assert abs(view["half_width"] / old["half_width"] - 0.5) < 0.001, view
+    assert all(abs(a - b) < 1e-6 for a, b in zip(view["center"], old["center"])), view
+    page.locator('.topbar [title="More"]').tap()
+    page.locator(".recipe-link").tap()
+    link = page.evaluate("shared.url")
+    assert link.startswith(url + "#")
+    page.goto(link)
+    page.reload()
+    ready(page)
+    assert page.evaluate("fg.S.state.view") == view
+    page.locator(".look-btn").tap()
+    assert page.locator(".gallery .card").count() == 12
+    page.get_by_label("Search looks").fill("seahorse")
+    assert page.locator(".gallery .card").count() > 0
+    page.locator(".modal-head .close").tap()
+    with page.expect_download(timeout=90000) as quick:
+        page.locator(".topbar .primary").tap()
+    assert quick.value.suggested_filename.endswith("1170x2532.png")
+    page.locator(".modal-head .close").tap()
+    page.locator('.topbar [title="More"]').tap()
+    page.get_by_text("Export options…", exact=True).tap()
+    submit = page.locator(".export-submit")
+    assert "1170×2532" in submit.inner_text()
+    for width in (320, 390):
+        page.set_viewport_size({"width": width, "height": 844})
+        box = submit.bounding_box()
+        assert box["height"] >= 44 and 0 <= box["x"] <= width - box["width"], box
+    page.locator(".size-card").filter(has_text="Custom").tap()
+    page.get_by_label("Width (px)").fill("180")
+    page.get_by_label("Height (px)").fill("390")
+    with page.expect_download() as event:
+        submit.tap()
+    assert event.value.suggested_filename.endswith("180x390.png")
+    page.get_by_text("Share image", exact=True).tap()
+    assert page.evaluate(
+        "shared.files[0].type === 'image/png' && shared.files[0].size > 0"
+    )
+    assert not errors, errors
+    page.close()
+    print("Phone startup, pinch, gallery, sharing and download passed.")
+
+
 def check(page, url, all_recipes):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -63,8 +144,12 @@ def check(page, url, all_recipes):
     page.locator(".topbar .btn.primary").click()
     page.wait_for_selector(".size-grid")
     assert "Wallpapers folder" not in page.locator(".modal").inner_text()
-    page.locator(".size-card").filter(has_text="15360×8640").first.click()
+    assert not page.locator(".size-card").filter(has_text="15360×8640").count()
+    page.locator(".size-card").filter(has_text="Custom").click()
+    page.get_by_label("Width (px)").fill("15360")
+    page.get_by_label("Height (px)").fill("8640")
     assert page.locator(".modal-foot .btn.primary").is_disabled()
+    assert "Browser limit" in page.locator(".modal [role=alert]").inner_text()
     page.keyboard.press("Escape")
     cases = (
         names
@@ -151,6 +236,7 @@ def main():
                 f"http://127.0.0.1:{server.server_port}/site/",
                 args.all,
             )
+            check_phone(browser, f"http://127.0.0.1:{server.server_port}/site/")
         finally:
             browser.close()
             server.shutdown()

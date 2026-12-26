@@ -10,6 +10,7 @@ import sys
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from html import escape
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,17 +86,39 @@ def gallery(site: Path) -> None:
     )
 
 
-def bundle(site: Path) -> None:
+def bundle(
+    site: Path, public_url: str = "https://quantumbagel.net/fractalgen/"
+) -> None:
+    public_url = escape(public_url.rstrip("/") + "/")
     # Ship only package sources/data, never user plugins, uploads, caches or output.
     source = ROOT / "fractalgen"
     static = source / "gui/static"
     site.mkdir(parents=True, exist_ok=True)
     for name in ("js", "vendor"):
         shutil.copytree(static / name, site / "static" / name, dirs_exist_ok=True)
-    shutil.copyfile(static / "app.css", site / "static/app.css")
+    for path in static.glob("*.css"):
+        shutil.copyfile(path, site / "static" / path.name)
+    for name in ("spiral.jpg", "spiral-phone.jpg"):
+        shutil.copyfile(ROOT / "docs/assets" / name, site / name)
     html = (static / "index.html").read_text(encoding="utf-8")
     html = html.replace("/static/js/main.js", "./start.js").replace(
         'href="/static/', 'href="./static/'
+    )
+    # Crawlers don't run the editor; the card image needs an absolute public URL.
+    html = html.replace(
+        "</head>",
+        f'''<meta name="description" content="Make a wallpaper from fractals and dynamical systems. Explore 129 looks, change the colors and render on your device.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="fractalgen — Make a wallpaper with math">
+<meta property="og:description" content="Explore 129 mathematical wallpapers. Zoom, recolor and save your own in the browser.">
+<meta property="og:url" content="{public_url}">
+<meta property="og:image" content="{public_url}spiral.jpg">
+<meta property="og:image:alt" content="A spiraling green coastline of the Mandelbrot set">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="{public_url}spiral.jpg">
+<meta name="twitter:title" content="fractalgen — Make a wallpaper with math">
+<meta name="twitter:description" content="Explore 129 mathematical wallpapers, rendered on your device.">
+</head>''',
     )
     (site / "index.html").write_text(html, encoding="utf-8")
     for path in WEB.glob("*.js"):
@@ -118,9 +141,14 @@ if __name__ == "__main__":
         action="store_true",
         help="pre-render the built-in gallery (recommended for hosting)",
     )
+    parser.add_argument(
+        "--public-url",
+        default="https://quantumbagel.net/fractalgen/",
+        help="Absolute site URL for Open Graph and X preview images",
+    )
     args = parser.parse_args()
     runtime(SITE / "runtime")
-    bundle(SITE)
+    bundle(SITE, args.public_url)
     if args.thumbnails:
         gallery(SITE)
     size = sum(p.stat().st_size for p in SITE.rglob("*") if p.is_file())

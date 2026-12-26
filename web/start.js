@@ -1,11 +1,54 @@
 // Static entry point. The desktop page loads main.js directly instead.
-import { setTransport } from "./static/js/util.js";
+import { b64UrlDecode, setTransport } from "./static/js/util.js";
+import { FEATURED } from "./static/js/featured.js";
 import gallery from "./gallery.js";
 
 const root = document.getElementById("app");
-root.innerHTML =
-  '<div class="splash"><div class="brand big">fractalgen</div><div class="muted" role="status"></div></div>';
+root.innerHTML = `<section class="launch">
+  <header><b>fractalgen</b><span role="status"></span></header>
+  <img class="launch-art" alt="" fetchpriority="high">
+  <footer><div class="launch-name"></div><div class="launch-strip" role="group" aria-label="Choose a starting look"></div></footer>
+</section>`;
 const label = root.querySelector("[role=status]");
+const strip = root.querySelector(".launch-strip");
+const orientation = matchMedia("(orientation: portrait)").matches
+  ? "port"
+  : "land";
+function choose(name) {
+  root.dataset.recipe = name;
+  root.querySelector(".launch-art").src =
+    name === FEATURED[0]
+      ? orientation === "port"
+        ? "./spiral-phone.jpg"
+        : "./spiral.jpg"
+      : gallery[name][orientation];
+  root.querySelector(".launch-name").textContent = name.replaceAll("_", " ");
+  for (const button of strip.children)
+    button.setAttribute("aria-pressed", button.value === name);
+}
+// A shared edit takes precedence over the starter gallery. The editor restores its full settings.
+let initial = FEATURED[0];
+if (location.hash.length > 1) {
+  try {
+    const { recipe } = b64UrlDecode(location.hash.slice(1));
+    if (gallery[recipe]?.[orientation]) initial = recipe;
+  } catch (_) {
+    /* boot reports invalid links */
+  }
+} else {
+  for (const name of FEATURED) {
+    if (!gallery[name]?.[orientation]) continue;
+    const button = document.createElement("button");
+    const image = new Image();
+    image.alt = name.replaceAll("_", " ");
+    image.src = gallery[name][orientation];
+    button.value = name;
+    button.onclick = () => choose(name);
+    button.append(image);
+    strip.append(button);
+  }
+}
+choose(initial);
 const queue = [];
 const jobs = new Map();
 let custom = new Set();
@@ -82,7 +125,10 @@ async function localRequest(pathAndQuery, options = {}) {
   }
   if (failed) return json({ error: failed }, 500);
   if (path === "/api/progress")
-    return json({ progress: active?.progress ?? null, waiting: active?.path !== "/api/render" });
+    return json({
+      progress: active?.progress ?? null,
+      waiting: active?.path !== "/api/render",
+    });
   const upload =
     path === "/api/upload"
       ? new Uint8Array(await options.body.arrayBuffer())
@@ -156,7 +202,6 @@ try {
     else if (data.status) label.textContent = data.status;
     else if (data.ready) {
       setTransport(localRequest);
-      root.replaceChildren();
       import("./static/js/main.js").catch((e) => fail(e.message));
     } else if (data.progress != null) {
       if (active) active.progress = data.progress;

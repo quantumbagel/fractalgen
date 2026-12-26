@@ -5,7 +5,7 @@ import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Icon } from "./icons.js";
 import {
   S, commit, currentAspect, emit, layerLabel, layerValue, resetView, scheduleRender, selectLayer, setPath, setPreviewSize,
-  startCompare, stopCompare, useStore,
+  startCompare, stepRecipe, stopCompare, useStore,
 } from "./store.js";
 import { clamp } from "./util.js";
 
@@ -29,14 +29,36 @@ const axes = (view) => {
   return { cos: Math.cos(th), sin: Math.sin(th) };
 };
 
-function planeAt(rect, clientX, clientY) {
+function planeOffset(rect, clientX, clientY) {
   const u = (clientX - rect.left) / rect.width;
   const v = (clientY - rect.top) / rect.height;
   const { halfW, halfH } = frameExtents();
   const x = (2 * u - 1) * halfW, y = (1 - 2 * v) * halfH;
   const { cos, sin } = axes(S.state.view);
+  return { re: x * cos - y * sin, im: x * sin + y * cos };
+}
+
+function planeAt(rect, clientX, clientY) {
+  const { re, im } = planeOffset(rect, clientX, clientY);
   const [cx, cy] = S.state.view.center;
-  return { re: cx + x * cos - y * sin, im: cy + x * sin + y * cos };
+  return { re: cx + re, im: cy + im };
+}
+
+// A single pointer is a pinch with a fixed span. Use the oldest pair if more fingers land.
+function contact(pointers) {
+  const [a, b = a] = pointers.values();
+  return {
+    x: (a.clientX + b.clientX) / 2,
+    y: (a.clientY + b.clientY) / 2,
+    span: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+  };
+}
+
+function anchorView(d, rect) {
+  const { x, y, span } = contact(d.pointers);
+  d.anchor = planeAt(rect, x, y);
+  d.span = span;
+  d.halfWidth = S.state.view.half_width;
 }
 
 /** Plane point under a client (x, y), for tests and the console. */
@@ -63,6 +85,7 @@ function imageTransform(rectW) {
 
 // ---------------------------------------------------------------- stage ----
 
+const PHONE = "(max-width: 800px)";
 const layerMode = () => S.ui.tab === "layers" || !S.state.view;
 
 export function Stage() {
@@ -72,11 +95,13 @@ export function Stage() {
   const drag = useRef(null);
 
   useEffect(() => {
+    const phone = window.matchMedia(PHONE);
     const fit = () => {
       const el = stageRef.current;
       if (!el) return;
       const asp = currentAspect();
-      const sw = el.clientWidth - 64, sh = el.clientHeight - 64; // room for the crop marks
+      const marks = phone.matches ? 0 : 64;
+      const sw = el.clientWidth - marks, sh = el.clientHeight - marks;
       if (sw < 10 || sh < 10 || !asp) return;
       const ar = asp.w / asp.h;
       setBox(sw / sh > ar ? { w: sh * ar, h: sh } : { w: sw, h: sw / ar });
@@ -84,8 +109,15 @@ export function Stage() {
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(stageRef.current);
-    return () => ro.disconnect();
+    phone.addEventListener("change", fit);
+    return () => {
+      ro.disconnect();
+      phone.removeEventListener("change", fit);
+    };
   }, [S.aspect]);
+
+  // A recipe change or view reset invalidates any anchors still held on screen.
+  useEffect(() => () => { drag.current = null; }, [S.state, S.state?.view]);
 
   if (!S.state) return html`<div class="stage" ref=${stageRef}><div class="loading">Loading…</div></div>`;
 
@@ -95,10 +127,26 @@ export function Stage() {
 
   const onPointerDown = (e) => {
     if (e.button !== 0) return;
+    const touch = e.pointerType === "touch";
+    const d = drag.current;
+    if (d) {
+      if (!touch || !d.touch) return;
+      if (d.mode === "swipe") drag.current = null;
+      if (d.mode !== "view") return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      d.pointers.set(e.pointerId, e);
+      if (d.pointers.size === 2) anchorView(d, rect());
+      return;
+    }
+
+    const start = (mode, fields) => {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      drag.current = { mode, touch, pointers: new Map([[e.pointerId, e]]), x: e.clientX, y: e.clientY, ...fields };
+    };
     const r = rect();
     const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
     if (layerMode() && layers.length) {
-      // Topmost layer under the pointer, else keep the selected one if we are inside its box.
+      // A hit on the topmost layer owns the gesture until that pointer lifts.
       let hit = null;
       for (let i = layers.length - 1; i >= 0; i--) {
         const b = boxes[i];
@@ -106,24 +154,25 @@ export function Stage() {
       }
       if (hit) {
         if (S.ui.selected !== hit.id) selectLayer(hit.id);
-        e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { mode: "layer", id: hit.id, x: e.clientX, y: e.clientY,
-                         lx: Number(layerValue(hit, "x")), ly: Number(layerValue(hit, "y")), moved: false };
+        start("layer", { id: hit.id, lx: Number(layerValue(hit, "x")), ly: Number(layerValue(hit, "y")) });
         return;
       }
-      if (!S.state.view) { selectLayer(null); return; }
       if (S.ui.selected) selectLayer(null);
     }
-    if (!S.state.view) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const { halfW, halfH } = frameExtents();
-    drag.current = { mode: e.altKey ? "rotate" : "pan", x: e.clientX, y: e.clientY, center: [...S.state.view.center],
-                     rotation: S.state.view.rotation || 0, uppX: (2 * halfW) / r.width, uppY: (2 * halfH) / r.height };
+    if (!S.state.view) {
+      if (touch && e.isPrimary && window.matchMedia(PHONE).matches)
+        start("swipe", { time: e.timeStamp });
+    } else if (e.altKey) {
+      start("rotate", { rotation: S.state.view.rotation || 0 });
+    } else {
+      start("view");
+      anchorView(drag.current, r);
+    }
   };
 
   const onPointerMove = (e) => {
     const d = drag.current;
-    if (!d) return;
+    if (!d?.pointers.has(e.pointerId) || d.mode === "swipe") return;
     const dx = e.clientX - d.x, dy = e.clientY - d.y;
     if (d.mode === "layer") {
       const r = rect();
@@ -131,26 +180,43 @@ export function Stage() {
       if (!layer) return;
       layer.x = clamp(d.lx + dx / r.width, -0.25, 1.25);
       layer.y = clamp(d.ly + dy / r.height, -0.25, 1.25);
-      d.moved = true;
     } else if (d.mode === "rotate") {
       S.state.view.rotation = d.rotation + dx * 0.4;
     } else {
-      const { cos, sin } = axes(S.state.view);
-      const fx = -dx * d.uppX, fy = dy * d.uppY;
-      S.state.view.center = [d.center[0] + fx * cos - fy * sin, d.center[1] + fx * sin + fy * cos];
+      d.pointers.set(e.pointerId, e);
+      const { x, y, span } = contact(d.pointers);
+      if (d.pointers.size > 1) {
+        S.state.view.half_width = d.halfWidth * (d.span / span);
+        d.pinched = true;
+      }
+      // Solve from the original plane anchor at the new scale, never from the previous move.
+      const offset = planeOffset(rect(), x, y);
+      S.state.view.center = [d.anchor.re - offset.re, d.anchor.im - offset.im];
     }
+    d.moved = true;
     scheduleRender(120);
     emit();
   };
 
-  const endDrag = () => {
+  const endDrag = (e) => {
     const d = drag.current;
+    if (!d?.pointers.delete(e.pointerId)) return;
+    if (d.pointers.size) {
+      // Rebase on the remaining finger(s) without a jump or an intermediate undo step.
+      anchorView(d, rect());
+      return;
+    }
     drag.current = null;
-    if (!d) return;
-    if (d.mode === "layer") {
-      if (d.moved) commit(`layer.${d.id}.move`);
-    } else {
-      commit(d.mode === "rotate" ? "view.rotation" : "view.center");
+    if (d.mode === "swipe") {
+      const dx = e.clientX - d.x, dy = e.clientY - d.y;
+      if (e.type === "pointerup" && e.timeStamp - d.time <= 600 &&
+          Math.abs(dx) >= 60 && Math.abs(dx) > 2 * Math.abs(dy)) {
+        stepRecipe(dx < 0 ? 1 : -1);
+      }
+    } else if (d.moved) {
+      if (d.mode === "layer") commit(`layer.${d.id}.move`);
+      else if (d.mode === "rotate") commit("view.rotation");
+      else commit(d.pinched ? "view.half_width" : "view.center");
     }
   };
 
@@ -177,30 +243,6 @@ export function Stage() {
     commit("view.half_width");
   };
 
-  // Two-finger pinch zoom on touch screens.
-  const pinch = useRef(null);
-  const onTouchStart = (e) => {
-    if (!S.state.view || e.touches.length !== 2) { pinch.current = null; return; }
-    const [a, b] = e.touches;
-    pinch.current = { d0: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), hw0: S.state.view.half_width,
-                      c0: [...S.state.view.center] };
-  };
-  const onTouchMove = (e) => {
-    const p0 = pinch.current;
-    if (!p0 || e.touches.length !== 2) return;
-    e.preventDefault();
-    const [a, b] = e.touches;
-    const factor = p0.d0 / Math.max(Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), 1);
-    const p = planeAt(rect(), (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
-    S.state.view.half_width = p0.hw0 * factor;
-    S.state.view.center = [p.re + (p0.c0[0] - p.re) * factor, p.im + (p0.c0[1] - p.im) * factor];
-    scheduleRender(120);
-    emit();
-  };
-  const onTouchEnd = () => {
-    if (pinch.current) { pinch.current = null; commit("view.half_width"); }
-  };
-
   const pos = S.view.boxPos || [];
   const showBoxes = layerMode() && layers.length > 0 && !S.ui.compare;
   const img = S.ui.compare ? S.compareImg || S.view.img : S.view.img;
@@ -215,7 +257,7 @@ export function Stage() {
           style=${{ transform: imageTransform(box.w) }} draggable="false" />` : null}
         <div class="overlay" style=${{ cursor }}
           onPointerDown=${onPointerDown} onPointerMove=${onPointerMove} onPointerUp=${endDrag} onPointerCancel=${endDrag}
-          onWheel=${onWheel} onTouchStart=${onTouchStart} onTouchMove=${onTouchMove} onTouchEnd=${onTouchEnd}
+          onlostpointercapture=${endDrag} onWheel=${onWheel}
           onDblClick=${() => { if (!layerMode()) resetView(); }}>
           ${showBoxes ? layers.map((l, i) => {
             const b = boxes[i];

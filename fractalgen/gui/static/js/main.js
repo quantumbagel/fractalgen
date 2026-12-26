@@ -1,6 +1,6 @@
 // Main application setup for the top bar, panel tabs, live canvas, modal overlays, and keyboard shortcuts.
 
-import { html, render, useEffect } from "../vendor/preact-htm.js";
+import { html, render, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Icon } from "./icons.js";
 import {
   BrowseOverlay, ExportDialog, KeysOverlay, Menu, SaveDialog, Thumb, Toasts, VariationsOverlay,
@@ -9,7 +9,7 @@ import { ColorPanel, EffectsPanel, FramePanel, LayersPanel, LookPanel } from "./
 import { Stage } from "./preview.js";
 import {
   S, boot, closeOverlay, commit, emit, makeVariations, orient, redo, removeLayer, resetAll, resetView, selectLayer,
-  setAspect, showError, startCompare, stepRecipe, stopCompare, surprise, undo, useStore,
+  exportLimits, exportSizeError, screenPixels, startExport, setAspect, showError, startCompare, stepRecipe, stopCompare, surprise, undo, useStore,
 } from "./store.js";
 import * as store from "./store.js";
 import { planeFromClient } from "./preview.js";
@@ -27,37 +27,93 @@ const TABS = [
 
 const PANELS = { look: LookPanel, frame: FramePanel, color: ColorPanel, layers: LayersPanel, effects: EffectsPanel };
 
+const compact = matchMedia("(max-width: 800px)");
+
 function setTab(id) {
+  if (compact.matches) S.ui.sheet = !S.ui.sheet || S.ui.tab !== id;
   S.ui.tab = id;
-  if (window.innerWidth < 800) S.ui.sheet = true;
   emit();
 }
 
-function TopBar() {
-  const st = S.state;
+function ScreenPicker() {
   const groups = {};
-  for (const a of S.aspects) (groups[a.group] ||= []).push(a);
+  const limits = exportLimits();
+  for (const a of S.aspects) {
+    if (
+      a.id.startsWith("preset:") &&
+      a.id !== S.aspect &&
+      exportSizeError(...a.size, 1, limits)
+    )
+      continue;
+    (groups[a.group] ||= []).push(a);
+  }
+  return html`<label
+    class="screen-pick"
+    title="The screen you are making this for"
+  >
+    <span class="lbl">Screen</span>
+    <select
+      aria-label="Screen size"
+      value=${S.aspect}
+      onChange=${(e) => setAspect(e.currentTarget.value)}
+    >
+      ${Object.entries(groups).map(
+        ([g, list]) =>
+          html`<optgroup label=${g}>
+            ${list.map((a) => html`<option value=${a.id}>${a.label}</option>`)}
+          </optgroup>`,
+      )}
+    </select>
+  </label>`;
+}
+
+function TopBar({ mobile }) {
+  const st = S.state;
+  // Swipe the look name, not the artwork: the canvas owns pan and pinch.
+  const start = useRef(null);
+  const swiped = useRef(false);
+  function begin(e) {
+    swiped.current = false;
+    if (mobile && e.pointerType === "touch")
+      start.current = { x: e.clientX, y: e.clientY };
+  }
+  function end(e) {
+    if (!start.current) return;
+    const dx = e.clientX - start.current.x,
+      dy = e.clientY - start.current.y;
+    start.current = null;
+    if (Math.abs(dx) > Math.max(40, 2 * Math.abs(dy))) {
+      swiped.current = true;
+      stepRecipe(dx < 0 ? 1 : -1);
+    }
+  }
+  function save() {
+    S.ui.overlay = "export";
+    const limits = exportLimits();
+    const { w, h } = screenPixels();
+    // Larger exports should show their memory warning before the user starts the job.
+    if (mobile && limits.mobile && S.aspect === "screen" && w * h < 4_000_000 && !exportSizeError(w, h, 1, limits)) {
+      startExport({ width: w, height: h, name: st.recipe || st.generator, format: "png" });
+    }
+    emit();
+  }
   const changed = S.modified.size > 0;
   return html`
     <header class="topbar">
       <div class="brand">fractalgen</div>
-      <button type="button" class="look-btn" title="Browse looks (B)" onClick=${() => { S.ui.overlay = "browse"; emit(); }}>
+      <button type="button" class="look-btn" title="Browse looks (B)" onPointerDown=${begin} onPointerUp=${end}
+        onPointerCancel=${() => { start.current = null; }}
+        onClick=${(e) => { if (e.detail && swiped.current) return; S.ui.overlay = "browse"; emit(); }}>
         ${st?.recipe ? html`<${Thumb} recipe=${st.recipe} orient="land" key=${st.recipe} />` : html`<span class="thumb land"></span>`}
         <span class="look-btn-text"><span class="look-btn-name">${st?.recipe?.replace(/_/g, " ") || st?.generator || "…"}</span>
-          <span class="look-btn-sub">${changed ? "edited" : "Browse looks"}</span></span>
+          <span class="look-btn-sub">${changed && !mobile ? "edited" : "Browse looks"}</span></span>
         <span class="chev"><${Icon} name="chevron-down" /></span>
       </button>
       <button type="button" class="icon-btn big step-btn" title="Previous look ([)" onClick=${() => stepRecipe(-1)}><${Icon} name="chevron-left" size=${18} /></button>
       <button type="button" class="icon-btn big step-btn" title="Next look (])" onClick=${() => stepRecipe(1)}><${Icon} name="chevron-right" size=${18} /></button>
       <button type="button" class="icon-btn big" title="Surprise me (.)" onClick=${surprise}><${Icon} name="dice" size=${18} /></button>
       <span class="grow"></span>
-      <label class="screen-pick" title="The screen you are making this for">
-        <span class="lbl">Screen</span>
-        <select value=${S.aspect} onChange=${(e) => setAspect(e.currentTarget.value)}>
-          ${Object.entries(groups).map(([g, list]) => html`<optgroup label=${g}>
-            ${list.map((a) => html`<option value=${a.id}>${a.label}</option>`)}</optgroup>`)}
-        </select>
-      </label>
+      ${!mobile && html`<${ScreenPicker} />`}
       <div class="btn-group">
         <button type="button" class="icon-btn big" title="Undo (⌘Z)" disabled=${!S.history.undo.length} onClick=${undo}><${Icon} name="undo" size=${18} /></button>
         <button type="button" class="icon-btn big redo-btn" title="Redo (⇧⌘Z)" disabled=${!S.history.redo.length} onClick=${redo}><${Icon} name="redo" size=${18} /></button>
@@ -70,11 +126,11 @@ function TopBar() {
         }}><${Icon} name="more" size=${18} /></button>
       </div>
       <button type="button" class="btn primary" title="Render at full size and save (S)"
-        onClick=${() => { S.ui.overlay = "export"; emit(); }}><span class="long">Save wallpaper</span><span class="short">Save</span></button>
+        onClick=${save}><span class="long">Save wallpaper</span><span class="short">Save</span></button>
     </header>`;
 }
 
-function Sidebar() {
+function Sidebar({ mobile }) {
   const Panel = PANELS[S.ui.tab] || LookPanel;
   const counts = { layers: S.state.layers.length, effects: S.state.post.length };
   return html`
@@ -87,12 +143,25 @@ function Sidebar() {
         </button>`)}
         <button type="button" class="tab sheet-close" aria-label="Close panel" onClick=${() => { S.ui.sheet = false; emit(); }}><${Icon} name="x" /></button>
       </nav>
-      <div class="panel-scroll"><${Panel} /></div>
+      <div class="panel-scroll" key=${S.ui.tab}>
+        ${mobile && S.ui.tab === "frame" && html`<div class="phone-frame">
+          <${ScreenPicker} />
+          <button type="button" class="btn" onPointerDown=${startCompare} onPointerUp=${stopCompare}
+            onPointerCancel=${stopCompare} onPointerLeave=${() => S.ui.compare && stopCompare()}>Compare</button>
+        </div>`}
+        <${Panel} />
+      </div>
     </aside>`;
 }
 
 function App() {
   useStore();
+  const [mobile, setMobile] = useState(compact.matches);
+  useEffect(() => {
+    const resize = () => setMobile(compact.matches);
+    compact.addEventListener("change", resize);
+    return () => compact.removeEventListener("change", resize);
+  }, []);
   useEffect(() => {
     const onKey = (e) => {
       if (e.key === "Escape") {
@@ -144,9 +213,9 @@ function App() {
   const o = S.ui.overlay;
   return html`
     <div class=${`app ${orient()}${S.ui.help ? "" : " no-help"}`}>
-      <${TopBar} />
+      <${TopBar} mobile=${mobile} />
       <main class="main">
-        <${Sidebar} />
+        <${Sidebar} mobile=${mobile} />
         <${Stage} />
       </main>
       <datalist id="fontList">${S.catalog.fonts.map((f) => html`<option value=${f} />`)}</datalist>
@@ -160,5 +229,14 @@ function App() {
     </div>`;
 }
 
-render(html`<${App} />`, document.getElementById("app"));
-boot().catch((e) => showError(e, "Could not start: "));
+const root = document.getElementById("app");
+if (root.dataset.recipe) {
+  // Keep the static artwork visible while fetching the catalog and first recipe.
+  root.querySelector(".launch-strip").inert = true;
+  await boot(root.dataset.recipe);
+  root.replaceChildren();
+  render(html`<${App} />`, root);
+} else {
+  render(html`<${App} />`, root);
+  boot().catch((e) => showError(e, "Could not start: "));
+}

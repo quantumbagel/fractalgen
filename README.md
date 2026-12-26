@@ -17,7 +17,8 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">get started!</a> ·
+  <strong><a href="https://quantumbagel.net/fractalgen/">Try fractalgen in your browser</a></strong> ·
+  <a href="#quick-start">get started</a> ·
   <a href="docs/website.md">website</a> ·
   <a href="#examples">examples</a> ·
   <a href="#the-gui-very-cool-i-promise">interface</a> ·
@@ -26,6 +27,8 @@
 </p>
 
 ## Quick start
+
+[Open the live editor](https://quantumbagel.net/fractalgen/) — no installation or account needed. Pick a look, zoom in, change its colors, then save a wallpaper or share the link from **More (⋯)**.
 
 **Want a standalone website?** Build the [browser edition](docs/website.md). All 129 built-in looks run on the visitor’s device. The output is a static folder you can host on GitHub Pages or any static host, with no rendering server.
 

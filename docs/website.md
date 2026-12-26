@@ -2,6 +2,14 @@
 
 `build/site/` is a static website. Visitors need a modern browser with WebAssembly and Web Workers, not a Python installation, GPU, Node, account or rendering service. The site runs in a subdirectory or at the root of a domain. The existing `fractalgen gui`, CLI and Python API are separate and still use native Numba kernels.
 
+[Open the live editor](https://quantumbagel.net/fractalgen/). The browser edition starts with Mandelbrot Spiral. On a deployment with thumbnails, you can pick a different featured look while the renderer loads. Shared links open their saved settings instead. Use **Browse looks → All** or search to reach the full collection.
+
+### Phones and tablets
+
+- Drag to pan and pinch to zoom. Swipe the look name to step through presets. Tap a bottom tab to open its controls and tap again to close. **Frame** includes the screen selector and a press-and-hold comparison.
+- On small touch screens, **Save** starts a PNG download for **This screen** below 4 megapixels. Otherwise it opens the export dialog. Use **More (⋯) → Export options** on touch devices to choose a different size or JPEG before rendering.
+- Use **More (⋯) → Share link** (or **Copy link**) to send editable settings. For an exact image, choose **Share image** after rendering if your browser supports file sharing. If a download doesn't start in an in-app browser, open the finished image or touch and hold it to save.
+
 ## Build and preview
 
 From the repository root using Python 3.11 or later:
@@ -19,6 +27,8 @@ For a quick development build, `python tools/build_site.py` needs only the Pytho
 The first build downloads Pyodide 0.29.3, its Python standard library, NumPy, Pillow, SciPy and OpenBLAS from jsDelivr, and Pyodide's license from GitHub. The builder pins runtime and lockfile SHA-256 digests, verifies dependencies against the lockfile, and reuses verified files in `build/site/runtime/`. The measured build was about 31 MiB without the gallery, 38 MiB with it. Gallery images load as needed. The runtime is served from the same site; there are no browser requests to a third-party CDN. Use normal HTTP caching and compression on the host. A cold load is substantial; keep the tab open for subsequent renders.
 
 ## Publish
+
+The build includes an X / Open Graph image and defaults to `https://quantumbagel.net/fractalgen/` for crawler URLs. For another host, pass `--public-url https://your-domain.example/path/` to the build. This affects social cards only; the editor still loads its assets relative to the page.
 
 - **Static hosting:** upload the _contents_ of `build/site/` including `runtime/`, `gallery/` and `engine.zip`. Keep the directory structure. Serve JavaScript as JavaScript and `.wasm` as `application/wasm`. Do not rewrite missing asset requests to `index.html`. Use HTTPS outside localhost. No API routes, database, CORS proxy, cross-origin isolation headers or server process are needed.
 - **GitHub Pages:** after the website sources and workflow are on your default branch, choose **Settings → Pages → Source → GitHub Actions**, then **Actions → Publish browser site → Run workflow**. The workflow builds the gallery, runs the Chromium smoke test, and deploys only `build/site/`. It does not run on push. Enabling and running it publishes the site according to the repository's Pages visibility settings.
@@ -51,7 +61,7 @@ Use HTTPS or localhost. GPU rendering needs a hardware WebGPU adapter in a dedic
 
 ### Differences from native rendering
 
-- Browser exports allow up to **33,554,432 working pixels** (`width × height × supersample²`) and the existing per-side limit. This admits standard 7680×4320, not 16K. Available memory can be lower, especially on mobile. Reduce size or supersampling if needed. Large simulations and other expensive effects can queue subsequent previews because there is one worker per tab.
+- Browser exports allow up to **33,554,432 working pixels** (`width × height × supersample²`) and the existing per-side limit. This admits standard 7680×4320, not 16K. On devices with a coarse primary pointer (typically phones and tablets), the editor limits exports to **8,388,608 working pixels** (standard 4K fits) to reduce the risk of exhausting memory. Available memory may be lower still. Reduce size or supersampling if needed. Large simulations and other expensive effects can queue subsequent previews because there is one worker per tab.
 - JavaScript and native Numba fast-math can round differently, especially around chaotic boundaries. Native gallery thumbnails are previews, not bitwise references. Browser text uses fonts available in WebAssembly, not a scan of the visitor's system fonts. Arbitrary local Python plugins, native batch jobs and 16K renders remain desktop features.
 
 ## Verify
@@ -67,4 +77,4 @@ python tools/gpu_check.py
 python tools/gpu_check.py --benchmark
 ```
 
-The unit suite includes native-versus-JavaScript kernel checks when Node is available. Node is not part of the website. `site_check.py` serves the built files under `/site/`, checks for backend or external requests, opens the gallery, exercises previews and the export limit, restores an image-layer recipe after reload and downloads supersampled PNG and JPEG images with networking disabled. Set `CHROMIUM_PATH` to use an existing Chromium executable. `--all` additionally checks that all shipped recipes produce nonblank frames in the browser; simulations can take many minutes in total.
+The unit suite includes native-versus-JavaScript kernel checks when Node is available. Node is not part of the website. `site_check.py` serves the built files under `/site/`, checks for backend or external requests, opens the gallery, exercises previews and the export limit, restores an image-layer recipe after reload and downloads supersampled PNG and JPEG images with networking disabled. It also checks the loading gallery, pinch zoom, shared-link restoration, phone download controls and simulated native sharing in Chromium touch emulation. This doesn't test the iOS share sheet or Photos. Set `CHROMIUM_PATH` to use an existing Chromium executable. `--all` additionally checks that all shipped recipes produce nonblank frames in the browser; simulations can take many minutes in total.

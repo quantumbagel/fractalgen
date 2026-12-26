@@ -53,6 +53,9 @@ export function LookPanel() {
           Variations
         </button>
       </div>
+      ${g?.description && g.description !== info?.description && html`<details class="how-made" key=${st.generator}>
+        <summary>How it’s made</summary><p>${g.description}</p>
+      </details>`}
       <${Section} title="Main settings" count=${basic.length || null}>
         ${basic.length ? basic.map(row) : html`<div class="muted">Everything for this look is under More settings.</div>`}
       </${Section}>
@@ -110,7 +113,9 @@ export function FramePanel() {
   }
   return html`
     <div class="panel">
-      <p class="lead">Drag the picture to move around and scroll to zoom. Hold Shift while scrolling to turn it.</p>
+      <p class="lead">${matchMedia("(pointer: coarse)").matches
+        ? "Drag to move the picture. Pinch to zoom. Hold Compare to see the original."
+        : "Drag the picture to move around and scroll to zoom. Hold Shift while scrolling to turn it."}</p>
       <${Field} label="Zoom" doc="Smaller numbers zoom in further." modified=${isModified("view.half_width")}
         onReset=${() => resetPath("view.half_width")}
         extra=${html`<span class="grow"></span>

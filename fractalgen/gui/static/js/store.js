@@ -331,17 +331,32 @@ export function resetView() {
 
 // ---------------------------------------------------------------- URL hash ----
 
+function recipeHash(recipe = S.state.recipe) {
+  const s = S.state;
+  return (
+    "#" +
+    b64UrlEncode({
+      recipe,
+      generator: s.generator,
+      palette: s.palette,
+      params: s.params,
+      view: s.view ? sanitizeView(s.view, S.baseline?.view) : s.view,
+      tone: s.tone,
+      post: s.post,
+      layers: s.layers,
+      background: s.background,
+      aspect: S.aspect,
+      previewSize: S.previewSize,
+    })
+  );
+}
+
 function persistHash() {
   try {
-    const s = S.state;
-    const payload = {
-      recipe: s.recipe, generator: s.generator, palette: s.palette, params: s.params,
-      view: s.view ? sanitizeView(s.view, S.baseline?.view) : s.view,
-      tone: s.tone, post: s.post, layers: s.layers, background: s.background,
-      aspect: S.aspect, previewSize: S.previewSize,
-    };
-    history.replaceState(null, "", "#" + b64UrlEncode(payload));
-  } catch (_) { /* too long for the URL: keep the old one */ }
+    history.replaceState(null, "", recipeHash());
+  } catch (_) {
+    /* too long for the URL: keep the old one */
+  }
 }
 
 // ---------------------------------------------------------------- loading ----
@@ -489,7 +504,7 @@ export async function restoreFromHash(h) {
   afterChange();
 }
 
-export async function boot() {
+export async function boot(initialRecipe = "julia_dragon") {
   try {
     const mode = localStorage.getItem("fractalgen.gpu");
     if (["auto", "cpu", "fast"].includes(mode)) S.computeMode = mode;
@@ -507,7 +522,7 @@ export async function boot() {
       showError(new Error(`Could not restore the saved link (${e.message}); loading the default look.`));
     }
   }
-  await loadRecipe("julia_dragon");
+  await loadRecipe(initialRecipe);
   resetHistory();
   emit();
 }
@@ -939,6 +954,113 @@ export function closeOverlay() {
 
 let pollTimer = null;
 
+function mobileWeb() {
+  return (
+    S.catalog.platform === "web" &&
+    window.matchMedia("(pointer: coarse)").matches
+  );
+}
+
+export function exportLimits() {
+  const mobile = mobileWeb();
+  // Leave room for the worker's intermediate buffers. Standard 4K still fits.
+  const pixels =
+    S.catalog.platform === "web"
+      ? S.catalog.max_render_pixels || 33_554_432
+      : Infinity;
+  return {
+    mobile,
+    pixels: mobile ? Math.min(pixels, 8_388_608) : pixels,
+    edge: 16384,
+  };
+}
+
+export function exportSizeError(w, h, ss, limits) {
+  if (
+    ![w, h].every((n) => Number.isInteger(n) && n >= 16 && n <= limits.edge)
+  ) {
+    return `Enter whole numbers from 16 to ${limits.edge} for width and height.`;
+  }
+  if (
+    !Number.isInteger(ss) ||
+    ss < 1 ||
+    ss > 3 ||
+    Math.max(w, h) * ss > limits.edge
+  ) {
+    return `Choose a lower quality or smaller size to stay within ${limits.edge} pixels per side.`;
+  }
+  if (w * h * ss * ss > limits.pixels) {
+    return `${limits.mobile ? "Mobile memory" : "Browser"} limit: ${limits.pixels.toLocaleString()} rendered pixels. Choose a smaller size or lower quality.`;
+  }
+  return null;
+}
+
+export function canShareLink() {
+  return mobileWeb() && typeof navigator.share === "function";
+}
+
+export async function shareLink() {
+  if (S.catalog.platform !== "web") return;
+  const link = new URL(location.href);
+  try {
+    // A saved look only exists in this browser. Restore its settings over the generator instead.
+    link.hash = recipeHash(
+      recipeInfo(S.state.recipe)?.custom ? null : S.state.recipe,
+    );
+  } catch (e) {
+    showError(e);
+    return;
+  }
+  if (canShareLink()) {
+    try {
+      await navigator.share({ url: link.href });
+      return;
+    } catch (e) {
+      if (e.name === "AbortError") return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(link.href);
+    toast("Link copied to the clipboard", "ok");
+  } catch (_) {
+    window.prompt("Copy this link:", link.href);
+  }
+}
+
+// Resolve the blob before showing Share: awaiting a fetch on tap can lose user activation on iOS.
+async function prepareExportShare(job) {
+  if (
+    !job.url?.startsWith("blob:") ||
+    !navigator.share ||
+    !navigator.canShare ||
+    !window.File
+  )
+    return;
+  try {
+    const response = await fetch(job.url);
+    if (!response.ok) return;
+    const blob = await response.blob();
+    if (!blob.size || S.exportJob !== job) return;
+    const file = new File([blob], job.path, { type: blob.type });
+    if (navigator.canShare({ files: [file] })) {
+      job.shareFile = file;
+      emit();
+    }
+  } catch (_) {
+    /* The original download and image remain available. */
+  }
+}
+
+export async function shareExport(job) {
+  if (S.catalog.platform !== "web" || !job.shareFile) return;
+  try {
+    await navigator.share({ files: [job.shareFile] });
+  } catch (e) {
+    if (e.name !== "AbortError")
+      toast("Couldn't share the image. Use Download again or Open image.");
+  }
+}
+
 /** Where Save wallpaper puts the file: "download" (the browser's downloads) or "folder" (backgrounds/gui/). */
 export function exportDestination() {
   if (S.catalog?.platform === "web") return "download";
@@ -962,6 +1084,14 @@ export function downloadExport(job = S.exportJob) {
 
 export async function startExport({ width, height, format, name, supersample = 1, jpeg_quality = 95,
                                     destination = exportDestination() }) {
+  if (S.exportJob?.status === "starting" || S.exportJob?.status === "running")
+    return;
+  const error = exportSizeError(width, height, supersample, exportLimits());
+  if (error) {
+    S.exportJob = { status: "error", error };
+    emit();
+    return;
+  }
   clearTimeout(pollTimer);
   S.exportJob = { status: "starting", progress: 0, width, height, format, destination };
   emit();
@@ -979,14 +1109,21 @@ export async function startExport({ width, height, format, name, supersample = 1
 function poll() {
   const job = S.exportJob;
   if (!job?.id) return;
-  apiJson(`/api/export/${job.id}`).then((st) => {
-    if (S.exportJob?.id !== job.id) return;
-    S.exportJob = { ...job, ...st };
-    emit();
-    if (st.status === "running") pollTimer = setTimeout(poll, 400);
-    else if (st.status === "done" && st.download) downloadExport(S.exportJob);
-    else if (st.status === "done" && S.ui.overlay !== "export") toast("Wallpaper saved to backgrounds/gui/", "ok");
-  }).catch(() => { pollTimer = setTimeout(poll, 900); });
+  apiJson(`/api/export/${job.id}`)
+    .then((st) => {
+      if (S.exportJob?.id !== job.id) return;
+      S.exportJob = { ...job, ...st };
+      emit();
+      if (st.status === "running") pollTimer = setTimeout(poll, 400);
+      else if (st.status === "done" && st.download) {
+        if (S.catalog.platform === "web") prepareExportShare(S.exportJob);
+        downloadExport(S.exportJob);
+      } else if (st.status === "done" && S.ui.overlay !== "export")
+        toast("Wallpaper saved to backgrounds/gui/", "ok");
+    })
+    .catch(() => {
+      pollTimer = setTimeout(poll, 900);
+    });
 }
 
 export async function revealExport() {
