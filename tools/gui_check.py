@@ -95,6 +95,16 @@ try:
         idle(page)
         check(st(page, "recipe") == "julia_dragon", "boots on julia_dragon")
         check(js(page, "fg.S.aspect") == "screen", "defaults to this screen's shape")
+        # Touching the options makes an open native dropdown flicker while a render is in progress.
+        touched = js(page, """async () => {
+            let n = 0;
+            const seen = new MutationObserver((r) => { n += r.length; });
+            for (const s of document.querySelectorAll('select'))
+                seen.observe(s, {subtree: true, childList: true, attributes: true, characterData: true});
+            for (let i = 0; i < 3; i++) { fg.emit(); await new Promise((r) => setTimeout(r, 50)); }
+            seen.disconnect();
+            return n; }""")
+        check(touched == 0, f"re-rendering leaves dropdowns alone ({touched} DOM changes)")
 
         print("number box / slider edits stick")
         mi = field(page, "Detail (iterations)").locator("input[type=number]")

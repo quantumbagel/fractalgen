@@ -296,8 +296,8 @@ function PreviewQuality() {
   const opts = [...PREVIEW_QUALITY, { px: full, label: "Full" }];
   const cur = opts.find((o) => o.px === S.previewSize) ? S.previewSize : "custom";
   return html`<select class="tool-select" title="Preview quality: render size of the live preview (the saved wallpaper is always full size)"
-    value=${cur} onChange=${(e) => setPreviewSize(Number(e.currentTarget.value))}>
-    ${opts.map((o) => html`<option value=${o.px}>${o.label} preview (${o.px}px)</option>`)}
+    value=${String(cur)} onChange=${(e) => setPreviewSize(Number(e.currentTarget.value))}>
+    ${opts.map((o) => html`<option value=${String(o.px)}>${o.label} preview (${o.px}px)</option>`)}
     ${cur === "custom" ? html`<option value="custom" disabled>${S.previewSize}px preview</option>` : null}
   </select>`;
 }
