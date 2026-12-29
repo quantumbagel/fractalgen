@@ -17,9 +17,11 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import numpy as np
+from numba import get_num_threads
 
-from .. import fieldcache
+from .. import fieldcache, parallel, progress
 from ..color import histogram_index, hsv_to_rgb
+from ..context import _strip_bounds
 from ..expr import compile_expr
 from ..loader import section
 from ..params import to_complex
@@ -36,6 +38,9 @@ class DomainFn:
 
 
 DOMAIN: Registry[DomainFn] = Registry("domain-coloring function")
+
+# Smallest strip worth a thread, and the size from which hsv_to_rgb is compiled.
+_MIN_STRIP_PIXELS = 65536
 
 
 def register_domain(
@@ -139,7 +144,8 @@ def _color_domain(
     if not np.isfinite(float(contour_period)) or float(contour_period) <= 0.0:
         raise ValueError(f"contour_period must be > 0, got {contour_period!r}")
     finite = np.isfinite(w)
-    w_work = w if np.all(finite) else np.where(finite, w, 1.0)
+    all_finite = np.all(finite)
+    w_work = w if all_finite else np.where(finite, w, 1.0)
     mag = np.abs(w_work)
     phase = np.angle(w_work)
     h = (phase + np.pi) / (2.0 * np.pi)
@@ -156,6 +162,9 @@ def _color_domain(
     )
     s = np.clip(sat_lo + sat_hi * (1.0 - 1.0 / (1.0 + mag * sat_mag_scale)), 0.35, 1.0)
     rgb = hsv_to_rgb(h, s, v)
+    # Finding the bad pixels costs far more than learning there are none.
+    if all_finite and np.all(np.isfinite(rgb)):
+        return rgb
     fill = (~finite) | ~np.all(np.isfinite(rgb), axis=-1)
     if np.any(fill):
         inf_rgb = _infinite_magnitude_rgb(
@@ -167,6 +176,26 @@ def _color_domain(
             sat_hi=sat_hi,
         )
         rgb[fill] = inf_rgb
+    return rgb
+
+
+def _paint_strips(
+    ctx, strips: int, threads: int, paint: Callable[[slice], np.ndarray]
+) -> np.ndarray:
+    """Float64 RGB frame from ``paint(rows)``, with the row strips shared by ``threads``.
+
+    ``paint`` must treat every pixel independently.
+    """
+    bounds = _strip_bounds(ctx.height, strips)
+    rgb = np.empty((ctx.height, ctx.width, 3), dtype=np.float64)
+    done = progress.units(len(bounds))
+
+    def strip(job: tuple[int, tuple[int, int]]) -> None:
+        i, (y0, y1) = job
+        rgb[y0:y1] = paint(slice(y0, y1))
+        done[i] = 1
+
+    parallel.share(strip, enumerate(bounds), threads)
     return rgb
 
 
@@ -241,18 +270,44 @@ def domain_color(
         "sat_hi": sat_hi,
         "sat_mag_scale": sat_mag_scale,
     }
+    # Whole rows per strip, none below _MIN_STRIP_PIXELS. The browser has one worker.
+    fit = ctx.height // -(-_MIN_STRIP_PIXELS // ctx.width)
+    threads = min(parallel.WORKERS, fit)
+    if threads > 1:
+        threads = min(threads, get_num_threads())
+    strips = max(ctx.n_strips, fit)
+
     # Plugins can depend on the entire input plane. Only split the known
     # elementwise functions, and check the function itself in case of replacement.
     if not expr and any(
         DOMAIN.get(kind).fn is fn for fn in (_rational, _sin, _exp_inv, _poly)
     ):
+
+        def tile(x, y):
+            return _color_domain(_eval_domain(x, y, kind, expr, kw), **options)
+
+        if threads > 1:
+            return _paint_strips(
+                ctx,
+                strips,
+                threads,
+                lambda rows: tile(*ctx.view.plane(ctx.width, ctx.height, rows=rows)),
+            )
         from dataclasses import replace
 
         strips = max(ctx.n_strips, (ctx.pixels + 262143) // 262144)
-        return replace(ctx, n_strips=strips).plane_strips(
-            lambda x, y: _color_domain(_eval_domain(x, y, kind, expr, kw), **options)
-        )
+        return replace(ctx, n_strips=strips).plane_strips(tile)
     w = _eval_domain(*ctx.plane(), kind, expr, kw)
+    # Coloring is elementwise whatever made w. Other dtypes may not give float64 RGB.
+    if (
+        threads > 1
+        and type(w) is np.ndarray
+        and w.dtype == np.complex128
+        and w.shape == (ctx.height, ctx.width)
+    ):
+        return _paint_strips(
+            ctx, strips, threads, lambda rows: _color_domain(w[rows], **options)
+        )
     return _color_domain(w, **options)
 
 
@@ -288,7 +343,7 @@ def popcorn(
     val_gamma: float = 0.75,
 ):
     """Pickover's popcorn: rippling waves warped into each other."""
-    from .. import kernels, progress
+    from .. import kernels
 
     def run(a, b):
         return kernels.popcorn_kernel(

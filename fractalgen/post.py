@@ -37,10 +37,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import numpy as np
+from numba import get_num_threads
 
+from . import parallel
 from .color import hsv_to_rgb
 from .palette import get_palette
 from .registry import Registry
@@ -150,6 +152,97 @@ def _scale(ctx: Any) -> float:
     return float(getattr(ctx, "res_scale", 1.0) or 1.0)
 
 
+# Smallest row strip. hsv_to_rgb uses its compiled path from this size up, so strips take it whenever the frame does.
+_STRIP_PIXELS = 65_536
+
+
+def _share(fn: Callable[[Any], None], jobs: Iterable[Any]) -> None:
+    """``fn(job)`` for every job, on all cores."""
+    jobs = list(jobs)
+    threads = min(parallel.WORKERS, len(jobs))
+    if threads > 1:
+        threads = min(threads, get_num_threads())
+    parallel.share(fn, jobs, threads)
+
+
+def _plain(a: np.ndarray) -> bool:
+    """Is this an (H, W, 3) picture stored row by row? Others keep numpy's own output layout and summing order."""
+    steps = [abs(s) for s in a.strides]
+    return a.ndim == 3 and a.shape[2] == 3 and a.size > 0 and steps == sorted(steps, reverse=True)
+
+
+def _strips(a: np.ndarray) -> list[slice]:
+    """Row strips for threads to share; just one if the picture is small or there is one worker (the browser)."""
+    if parallel.WORKERS == 1 or not _plain(a):
+        return [slice(None)]
+    h, w = a.shape[:2]
+    n = max(1, h // -(-_STRIP_PIXELS // w))
+    return [slice(h * i // n, h * (i + 1) // n) for i in range(n)]
+
+
+def _by_rows(fn: Callable[..., np.ndarray], rgb: np.ndarray, *more: np.ndarray, dtype: Any = np.float64,
+             clip: bool = False) -> np.ndarray:
+    """``fn(rgb, *more)`` computed on row strips; ``fn`` must treat every pixel independently."""
+    strips = _strips(rgb)
+    if len(strips) == 1 or rgb.dtype != np.float64:
+        res = fn(rgb, *more)
+        return np.clip(res, 0.0, 1.0) if clip else res
+    out = np.empty_like(rgb, dtype=dtype)
+
+    def paint(rows: slice) -> None:
+        res = fn(rgb[rows], *(a[rows] for a in more))
+        if clip:
+            np.clip(res, 0.0, 1.0, out=out[rows])
+        else:
+            out[rows] = res
+
+    _share(paint, strips)
+    return out
+
+
+def _blur_rgb(rgb: np.ndarray, radius: float) -> np.ndarray:
+    """``mask.blur``, bit for bit, with the work on an RGB picture shared by threads."""
+    from .mask import blur
+
+    a = np.asarray(rgb, dtype=np.float32)
+    if radius < 0.5 or not _plain(a):
+        return blur(a, radius)
+    h, w = a.shape[:2]
+    k = max(1, min(int(radius / 6.0), h // 4, w // 4))
+    if k == 1 and len(_strips(a)) == 1:
+        return blur(a, radius)
+    from scipy.ndimage import uniform_filter, zoom
+
+    hh, ww = h // k, w // k
+    small = a
+    if k > 1:
+        small = np.empty((hh, ww, 3), dtype=np.float32)
+
+        def shrink(rows: slice) -> None:  # all channels at once: the order of a float32 sum matters
+            block = a[rows.start * k : rows.stop * k, : ww * k]
+            small[rows] = block.reshape(-1, k, ww, k, 3).mean(axis=(1, 3))
+
+        n = min(16, hh)
+        _share(shrink, [slice(hh * i // n, hh * (i + 1) // n) for i in range(n)])
+    sigma = radius / 2.0 / k
+    b = max(1, round(math.sqrt(4.0 * sigma * sigma + 1.0)))
+    soft = np.empty_like(small)
+    out = soft if k == 1 else np.empty((h, w, 3), dtype=np.float32)
+
+    def channel(c: int) -> None:
+        x = small[..., c]
+        for _ in range(3):
+            x = uniform_filter(x, size=b, mode="nearest")
+        soft[..., c] = x
+        if k > 1:  # a third axis would double the samples zoom reads, all with weight 0
+            zoom(x, (h / hh, w / ww), output=out[..., c], order=1, mode="nearest", grid_mode=True)
+
+    _share(channel, range(3))
+    if k > 1 and not np.isfinite(soft).all():  # there, mask.blur gets 0 * inf = nan from the next channel
+        zoom(soft, (h / hh, w / ww, 1), output=out, order=1, mode="nearest", grid_mode=True)
+    return out
+
+
 @post_op("palette", "Repaints the picture with new colors, matched by brightness.", kind="palette", start="ember", label="Recolor")
 def _palette(rgb, spec, ctx):
     return get_palette(spec).sample(np.clip(_luma(rgb), 0.0, 1.0))
@@ -214,8 +307,12 @@ def _vignette(rgb, amount, ctx):
     h, w = rgb.shape[:2]
     y = np.linspace(-1.0, 1.0, h)[:, None]
     x = np.linspace(-1.0, 1.0, w)[None, :]
-    r2 = (x * x + y * y) / 2.0
-    return rgb * (1.0 - float(amount) * r2)[..., None]
+
+    def shade(rgb, y):
+        r2 = (x * x + y * y) / 2.0
+        return rgb * (1.0 - float(amount) * r2)[..., None]
+
+    return _by_rows(shade, rgb, y)
 
 
 @post_op("flip_x", "Flips the picture left to right.", neutral=False, start=True, category="transform")
@@ -238,20 +335,21 @@ def _flip_y(rgb, on, ctx):
     "radius": Key("How far the glow spreads.", 60.0, range=(2.0, 300.0), unit="px"),
 })
 def _bloom(rgb, p, ctx):
-    from .mask import blur
+    thr, amount = float(p["threshold"]), float(p["amount"])
 
-    thr = float(p["threshold"])
-    w = np.clip((_luma(rgb) - thr) / max(1e-6, 1.0 - thr), 0.0, 1.0)
-    return rgb + float(p["amount"]) * blur(rgb * w[..., None], float(p["radius"]) * _scale(ctx))
+    def bright(rgb):
+        w = np.clip((_luma(rgb) - thr) / max(1e-6, 1.0 - thr), 0.0, 1.0)
+        return rgb * w[..., None]
+
+    glow = _blur_rgb(_by_rows(bright, rgb, dtype=np.float32), float(p["radius"]) * _scale(ctx))
+    return _by_rows(lambda rgb, glow: rgb + amount * glow, rgb, glow)
 
 
 @post_op("blur", "Softens the whole picture.", category="texture", params={
     "radius": Key("How soft.", 8.0, range=(0.5, 200.0), unit="px"),
 })
 def _blur(rgb, p, ctx):
-    from .mask import blur
-
-    return blur(rgb, float(p["radius"]) * _scale(ctx)).astype(np.float64)
+    return _blur_rgb(rgb, float(p["radius"]) * _scale(ctx)).astype(np.float64)
 
 
 @post_op("sharpen", "Makes fine detail crisper.", category="texture", params={
@@ -259,9 +357,9 @@ def _blur(rgb, p, ctx):
     "radius": Key("Size of the detail it sharpens.", 4.0, range=(0.5, 40.0), unit="px"),
 })
 def _sharpen(rgb, p, ctx):
-    from .mask import blur
-
-    return rgb + float(p["amount"]) * (rgb - blur(rgb, float(p["radius"]) * _scale(ctx)))
+    amount = float(p["amount"])
+    soft = _blur_rgb(rgb, float(p["radius"]) * _scale(ctx))
+    return _by_rows(lambda rgb, soft: rgb + amount * (rgb - soft), rgb, soft)
 
 
 @post_op("grain", "Adds film grain.", category="texture", params={
@@ -279,7 +377,8 @@ def _grain(rgb, p, ctx):
     chans = 3 if p["color"] else 1
     noise = np.random.default_rng(int(p["seed"])).standard_normal((gh, gw, chans)).astype(np.float32)
     if (gh, gw) != (h, w):
-        noise = zoom(noise, (h / gh, w / gw, 1), order=1, mode="nearest", grid_mode=True)[:h, :w]
+        noise = np.stack([zoom(noise[..., c], (h / gh, w / gw), order=1, mode="nearest", grid_mode=True)
+                          for c in range(chans)], axis=-1)[:h, :w]
         if noise.shape[:2] != (h, w):
             noise = np.pad(noise, ((0, h - noise.shape[0]), (0, w - noise.shape[1]), (0, 0)), mode="edge")
     weight = 1.0 - 0.6 * np.abs(2.0 * np.clip(_luma(rgb), 0.0, 1.0) - 1.0)  # strongest in the midtones
@@ -450,6 +549,17 @@ def check_patch(patch: dict[str, Any]) -> dict[str, Any]:
     return dict(patch)
 
 
+# Built-ins that treat every pixel independently. Matched by function, so a plugin replacing one gets whole frames.
+_PIXELWISE = (_invert, _hue_shift, _saturation, _exposure, _contrast, _gamma, _tint, _posterize)
+
+
+def _run_steps(rgb: np.ndarray, steps: list[tuple[PostFn, Any, float]], ctx: Any) -> np.ndarray:
+    for fn, value, mix in steps:
+        res = np.asarray(fn(rgb, value, ctx), dtype=np.float64)
+        rgb = res if mix >= 1.0 else rgb * (1.0 - mix) + res * mix
+    return rgb
+
+
 def apply_post(rgb: np.ndarray, post: Any, ctx: Any = None) -> np.ndarray:
     """Run an effect list (or a legacy ``post`` table) over ``rgb``; RGBA keeps its alpha."""
     items = check_post(post)
@@ -459,6 +569,7 @@ def apply_post(rgb: np.ndarray, post: Any, ctx: Any = None) -> np.ndarray:
     if rgb.ndim == 3 and rgb.shape[-1] == 4:  # transparent mask output: finish the color, keep alpha
         return np.concatenate([apply_post(rgb[..., :3], items, ctx), rgb[..., 3:]], axis=-1)
     out = rgb
+    steps: list[tuple[PostFn, Any, float]] = []  # neighboring pixelwise effects, run together strip by strip
     for item in items:
         if item.get("enabled") is False:
             continue
@@ -469,7 +580,12 @@ def apply_post(rgb: np.ndarray, post: Any, ctx: Any = None) -> np.ndarray:
             value = item.get("value", op.neutral)
             if value is None:
                 continue
-        res = np.asarray(op.fn(out, value, ctx), dtype=np.float64)
-        mix = item.get("mix", 1.0)
-        out = res if mix >= 1.0 else out * (1.0 - mix) + res * mix
-    return np.clip(out, 0.0, 1.0)
+        step = (op.fn, value, item.get("mix", 1.0))
+        if op.fn in _PIXELWISE:
+            steps.append(step)
+            continue
+        if steps:
+            out = _by_rows(lambda rows, steps=steps: _run_steps(rows, steps, ctx), out)
+            steps = []
+        out = _run_steps(out, [step], ctx)
+    return _by_rows(lambda rows: _run_steps(rows, steps, ctx), out, clip=True)

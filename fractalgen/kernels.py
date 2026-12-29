@@ -46,6 +46,26 @@ KIND = {
 }
 
 
+def _quadratic_real(zr2, zi2, c):
+    # The strict Python and browser paths have always evaluated these terms left to right.
+    return zr2 - zi2 + c
+
+
+try:
+    from numba.extending import overload
+except ImportError:  # The Pyodide shim has no compiler.
+    pass
+else:
+    @overload(_quadratic_real, jit_options={"fastmath": False})
+    def _native_quadratic_real(zr2, zi2, c):
+        # LLVM reassociates the general fastmath loop but not the short loop.
+        # Pin its native evaluation order so the shortcut preserves boundary pixels.
+        def impl(zr2, zi2, c):
+            return zr2 + c - zi2
+
+        return impl
+
+
 @_exclusive
 @njit(parallel=True, fastmath=True, nogil=True)
 def escape_kernel(cr, ci, max_iter, kind, jcr, jci, pk, done):
@@ -102,7 +122,29 @@ def escape_kernel(cr, ci, max_iter, kind, jcr, jci, pk, done):
             armed = False  # (fastmath: no NaN sentinels)
             lim = 8
             cnt = 0
-            for n in range(max_iter):
+            start = 0
+            if kind == 0 or kind == 1:
+                # Plain z*z + c without the per-step tests on kind. An escaping orbit
+                # hands over to the loop below, which repeats the test and smooths.
+                start = max_iter
+                for n in range(max_iter):
+                    zr2 = zr * zr
+                    zi2 = zi * zi
+                    if zr2 + zi2 > 4.0:
+                        start = n
+                        break
+                    zi = 2.0 * zr * zi + cix
+                    zr = _quadratic_real(zr2, zi2, crx)
+                    if armed and zr == sr and zi == si:
+                        break
+                    cnt += 1
+                    if cnt == lim:
+                        sr = zr
+                        si = zi
+                        armed = True
+                        cnt = 0
+                        lim *= 2
+            for n in range(start, max_iter):
                 if kind == 2 or kind == 3:
                     zr = abs(zr)
                     zi = abs(zi)

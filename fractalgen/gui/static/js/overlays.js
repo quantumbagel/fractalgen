@@ -25,7 +25,9 @@ export function Modal({ title, children, onClose, wide = false, tall = false, fo
       <div class=${`modal${wide ? " wide" : ""}${tall ? " tall" : ""}`} role="dialog" aria-modal="true" aria-label=${title}>
         <header class="modal-head"><h2>${title}</h2>
           <button type="button" class="icon-btn close" title="Close (Esc)" onClick=${onClose}><${Icon} name="x" /></button></header>
-        <div class="modal-body">${children}</div>
+        <div class="modal-body">
+          ${S.ui.sourceDirty && ["export", "save"].includes(S.ui.overlay) && html`<p class="draft-warning" role="status">This saves the current picture without your unapplied Code edits.</p>`}
+          ${children}</div>
         ${footer ? html`<footer class="modal-foot">${footer}</footer>` : null}
       </div>
     </div>`;

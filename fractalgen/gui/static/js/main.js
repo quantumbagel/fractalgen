@@ -5,8 +5,7 @@ import { Icon } from "./icons.js";
 import {
   BrowseOverlay, ExportDialog, KeysOverlay, Menu, SaveDialog, Thumb, Toasts, VariationsOverlay,
 } from "./overlays.js";
-import { ColorPanel, EffectsPanel, FramePanel, LayersPanel, LookPanel } from "./panels.js";
-import { Stage } from "./preview.js";
+import { Modes, Workspace, selectBlock } from "./workspace.js";
 import {
   S, boot, closeOverlay, commit, emit, makeVariations, orient, redo, removeLayer, resetAll, resetView, selectLayer,
   exportLimits, exportSizeError, screenPixels, startExport, setAspect, showError, startCompare, stepRecipe, stopCompare, surprise, undo, useStore,
@@ -17,23 +16,8 @@ import { clamp, formFocused } from "./util.js";
 
 window.fg = { ...store, planeFromClient }; // for tools/gui_check.py and the browser console
 
-const TABS = [
-  { id: "look", label: "Look" },
-  { id: "frame", label: "Frame" },
-  { id: "color", label: "Color" },
-  { id: "layers", label: "Layers" },
-  { id: "effects", label: "Effects" },
-];
-
-const PANELS = { look: LookPanel, frame: FramePanel, color: ColorPanel, layers: LayersPanel, effects: EffectsPanel };
-
+const shortcuts = ["generator", "frame", "color", "layers", "effects"];
 const compact = matchMedia("(max-width: 800px)");
-
-function setTab(id) {
-  if (compact.matches) S.ui.sheet = !S.ui.sheet || S.ui.tab !== id;
-  S.ui.tab = id;
-  emit();
-}
 
 function ScreenPicker() {
   const groups = {};
@@ -92,7 +76,7 @@ function TopBar({ mobile }) {
     const limits = exportLimits();
     const { w, h } = screenPixels();
     // Larger exports should show their memory warning before the user starts the job.
-    if (mobile && limits.mobile && S.aspect === "screen" && w * h < 4_000_000 && !exportSizeError(w, h, 1, limits)) {
+    if (!S.ui.sourceDirty && mobile && limits.mobile && S.aspect === "screen" && w * h < 4_000_000 && !exportSizeError(w, h, 1, limits)) {
       startExport({ width: w, height: h, name: st.recipe || st.generator, format: "png" });
     }
     emit();
@@ -104,14 +88,15 @@ function TopBar({ mobile }) {
       <button type="button" class="look-btn" title="Browse looks (B)" onPointerDown=${begin} onPointerUp=${end}
         onPointerCancel=${() => { start.current = null; }}
         onClick=${(e) => { if (e.detail && swiped.current) return; S.ui.overlay = "browse"; emit(); }}>
-        ${st?.recipe ? html`<${Thumb} recipe=${st.recipe} orient="land" key=${st.recipe} />` : html`<span class="thumb land"></span>`}
-        <span class="look-btn-text"><span class="look-btn-name">${st?.recipe?.replace(/_/g, " ") || st?.generator || "…"}</span>
+        ${st?.recipe ? html`<${Thumb} recipe=${st.recipe} orient="land" key=${st.recipe} />` : html`<img class="thumb land" alt="" src=${S.view.img || undefined} />`}
+        <span class="look-btn-text"><span class="look-btn-name">${st?.recipe?.replace(/_/g, " ") || st?.generator?.replace(/_/g, " ") || "…"}</span>
           <span class="look-btn-sub">${changed && !mobile ? "edited" : "Browse looks"}</span></span>
         <span class="chev"><${Icon} name="chevron-down" /></span>
       </button>
       <button type="button" class="icon-btn big step-btn" title="Previous look ([)" onClick=${() => stepRecipe(-1)}><${Icon} name="chevron-left" size=${18} /></button>
       <button type="button" class="icon-btn big step-btn" title="Next look (])" onClick=${() => stepRecipe(1)}><${Icon} name="chevron-right" size=${18} /></button>
       <button type="button" class="icon-btn big" title="Surprise me (.)" onClick=${surprise}><${Icon} name="dice" size=${18} /></button>
+      ${!mobile && html`<${Modes} />`}
       <span class="grow"></span>
       ${!mobile && html`<${ScreenPicker} />`}
       <div class="btn-group">
@@ -126,32 +111,8 @@ function TopBar({ mobile }) {
         }}><${Icon} name="more" size=${18} /></button>
       </div>
       <button type="button" class="btn primary" title="Render at full size and save (S)"
-        onClick=${save}><span class="long">Save wallpaper</span><span class="short">Save</span></button>
+        onClick=${save}><span class="long">Export wallpaper</span><span class="short">Save</span></button>
     </header>`;
-}
-
-function Sidebar({ mobile }) {
-  const Panel = PANELS[S.ui.tab] || LookPanel;
-  const counts = { layers: S.state.layers.length, effects: S.state.post.length };
-  return html`
-    <aside class=${`sidebar${S.ui.sheet ? " open" : ""}`}>
-      <nav class="tabs" role="tablist">
-        ${TABS.map((t) => html`<button type="button" role="tab" aria-selected=${S.ui.tab === t.id}
-          class=${`tab${S.ui.tab === t.id ? " on" : ""}`} onClick=${() => setTab(t.id)}>
-          <span class="tab-label">${t.label}</span>
-          ${counts[t.id] ? html`<span class="badge">${counts[t.id]}</span>` : null}
-        </button>`)}
-        <button type="button" class="tab sheet-close" aria-label="Close panel" onClick=${() => { S.ui.sheet = false; emit(); }}><${Icon} name="x" /></button>
-      </nav>
-      <div class="panel-scroll" key=${S.ui.tab}>
-        ${mobile && S.ui.tab === "frame" && html`<div class="phone-frame">
-          <${ScreenPicker} />
-          <button type="button" class="btn" onPointerDown=${startCompare} onPointerUp=${stopCompare}
-            onPointerCancel=${stopCompare} onPointerLeave=${() => S.ui.compare && stopCompare()}>Compare</button>
-        </div>`}
-        <${Panel} />
-      </div>
-    </aside>`;
 }
 
 function App() {
@@ -166,6 +127,7 @@ function App() {
     const onKey = (e) => {
       if (e.key === "Escape") {
         if (S.ui.overlay) closeOverlay();
+        else if (S.ui.focusPreview) { S.ui.focusPreview = false; emit(); }
         else if (S.ui.menu) { S.ui.menu = false; emit(); } else if (S.ui.selected) selectLayer(null);
         return;
       }
@@ -198,7 +160,7 @@ function App() {
       else if (k === "]") stepRecipe(1);
       else if (k === "r") resetView();
       else if (k === "\\" && !e.repeat) startCompare();
-      else if (/^[1-5]$/.test(k)) setTab(TABS[Number(k) - 1].id);
+      else if (/^[1-5]$/.test(k)) selectBlock(shortcuts[Number(k) - 1], true);
     };
     const onKeyUp = (e) => { if (e.key === "\\") stopCompare(); };
     window.addEventListener("keydown", onKey);
@@ -214,10 +176,7 @@ function App() {
   return html`
     <div class=${`app ${orient()}${S.ui.help ? "" : " no-help"}`}>
       <${TopBar} mobile=${mobile} />
-      <main class="main">
-        <${Sidebar} mobile=${mobile} />
-        <${Stage} />
-      </main>
+      <${Workspace} compact=${mobile} ScreenPicker=${ScreenPicker} />
       <datalist id="fontList">${S.catalog.fonts.map((f) => html`<option value=${f} />`)}</datalist>
       ${o === "browse" ? html`<${BrowseOverlay} />` : null}
       ${o === "export" ? html`<${ExportDialog} />` : null}

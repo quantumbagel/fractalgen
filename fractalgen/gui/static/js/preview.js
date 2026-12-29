@@ -100,7 +100,7 @@ export function Stage() {
       const el = stageRef.current;
       if (!el) return;
       const asp = currentAspect();
-      const marks = phone.matches ? 0 : 64;
+      const marks = phone.matches ? 16 : 32;
       const sw = el.clientWidth - marks, sh = el.clientHeight - marks;
       if (sw < 10 || sh < 10 || !asp) return;
       const ar = asp.w / asp.h;
@@ -277,7 +277,6 @@ export function Stage() {
       </div>
       </div>
       ${S.view.hints?.length && !S.view.busy ? html`<${Hints} hints=${S.view.hints} />` : null}
-      <${StageTools} />
       <${StatusPill} />
       ${S.view.error ? html`<${RenderError} err=${S.view.error} />` : null}
     </div>`;
@@ -297,12 +296,12 @@ function PreviewQuality() {
   const cur = opts.find((o) => o.px === S.previewSize) ? S.previewSize : "custom";
   return html`<select class="tool-select" title="Preview quality: render size of the live preview (the saved wallpaper is always full size)"
     value=${String(cur)} onChange=${(e) => setPreviewSize(Number(e.currentTarget.value))}>
-    ${opts.map((o) => html`<option value=${String(o.px)}>${o.label} preview (${o.px}px)</option>`)}
+    ${opts.map((o) => html`<option value=${String(o.px)}>${o.label} · ${o.px}px</option>`)}
     ${cur === "custom" ? html`<option value="custom" disabled>${S.previewSize}px preview</option>` : null}
   </select>`;
 }
 
-function StageTools() {
+export function StageTools() {
   const v = S.state.view;
   const zoom = (f) => { v.half_width *= f; commit("view.half_width"); };
   return html`

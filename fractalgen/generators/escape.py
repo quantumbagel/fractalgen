@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import cmath
 import math
+import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -47,22 +48,36 @@ class Formula:
     degree: float = 2.0
     bailout: float = 2.0
     description: str = ""
+    equation: str = ""  # the step in Formula Studio notation (equations.py); "" when it has none
+
+    @property
+    def template(self) -> dict[str, Any] | None:
+        """The Formula Studio settings that draw this formula, or None when the studio cannot."""
+        if not self.equation:
+            return None
+        if self.kind_id is not None:  # that kernel uses radius 2 and log 2 for every kind, cubic ones too
+            bailout, degree = 2.0, 2.0
+        else:  # any degree <= 1 means plain counts; the studio writes that as 1
+            bailout, degree = float(self.bailout), max(1.0, float(self.degree))
+        if not 1 < bailout <= 1e6 or degree > 64:
+            return None
+        return {"source": self.equation, "julia": self.julia, "bailout": bailout, "degree": degree}
 
 
 FORMULAS: Registry[Formula] = Registry("escape-time formula")
 
-for _name, _kid, _julia, _deg, _desc in (
-    ("mandelbrot", 0, False, 2, "z^2 + c"),
-    ("julia", 1, True, 2, "z^2 + c, pixel is z0"),
-    ("burning_ship", 2, False, 2, "(|Re z| + i|Im z|)^2 + c"),
-    ("buffalo", 3, False, 2, "|z|-folded z^2 - z + c"),
-    ("tricorn", 4, False, 2, "conj(z)^2 + c"),
-    ("phoenix", 5, True, 2, "z^2 + Re(c) + k * z_prev, pixel is z0"),
-    ("celtic", 6, False, 2, "|Re(z^2)| + i Im(z^2) + c"),
-    ("multibrot3", 7, False, 3, "z^3 + c"),
-    ("multibrot4", 8, False, 4, "z^4 + c"),
+for _name, _kid, _julia, _deg, _desc, _eq in (
+    ("mandelbrot", 0, False, 2, "z^2 + c", "z^2 + c"),
+    ("julia", 1, True, 2, "z^2 + c, pixel is z0", "z^2 + c"),
+    ("burning_ship", 2, False, 2, "(|Re z| + i|Im z|)^2 + c", "fold(z)^2 + c"),
+    ("buffalo", 3, False, 2, "|z|-folded z^2 - z + c", "fold(z)^2 - fold(z) + c"),
+    ("tricorn", 4, False, 2, "conj(z)^2 + c", "conj(z)^2 + c"),
+    ("phoenix", 5, True, 2, "z^2 + Re(c) + k * z_prev, pixel is z0", "z^2 + re(c) + k*zp"),
+    ("celtic", 6, False, 2, "|Re(z^2)| + i Im(z^2) + c", "abs(re(z^2)) + i*im(z^2) + c"),
+    ("multibrot3", 7, False, 3, "z^3 + c", "z^3 + c"),
+    ("multibrot4", 8, False, 4, "z^4 + c", "z^4 + c"),
 ):
-    FORMULAS.register(_name, Formula(_name, kind_id=_kid, julia=_julia, degree=_deg, description=_desc))
+    FORMULAS.register(_name, Formula(_name, kind_id=_kid, julia=_julia, degree=_deg, description=_desc, equation=_eq))
 
 
 def register_formula(
@@ -73,15 +88,26 @@ def register_formula(
     degree: float = 2.0,
     bailout: float = 2.0,
     description: str = "",
+    equation: str = "",
     replace: bool = False,
 ) -> Formula:
-    """Register a numba-jitted ``step(z, c, zp, k) -> complex``."""
+    """Register a numba-jitted ``step(z, c, zp, k) -> complex``.
+
+    ``equation`` is the same step in Formula Studio notation, so the studio can start from it.
+    Nothing can work it out from ``step``, so without it the formula has no studio template.
+    """
     if float(degree) > 1.0 and float(bailout) <= 1.0:
         raise ValueError(
             f"bailout must be > 1 when degree > 1 (smooth coloring needs log(bailout) > 0), "
             f"got bailout={bailout!r}, degree={degree!r}"
         )
-    f = Formula(name, step=step, julia=julia, degree=degree, bailout=bailout, description=description)
+    if equation:
+        from ..equations import parse_equation
+
+        if sliders := parse_equation(equation).names:
+            raise ValueError(f"Formula {name!r}: equation cannot have sliders, got {', '.join(sliders)}")
+    f = Formula(name, step=step, julia=julia, degree=degree, bailout=bailout, description=description,
+                equation=equation)
     return FORMULAS.register(name, f, replace=replace)
 
 
@@ -133,6 +159,21 @@ def compile_formula_expr(expr: str) -> Callable[..., Any]:
     return njit(fastmath=True)(ns["step"])
 
 
+def _studio_equation(expr: str) -> str:
+    """A TOML formula in Formula Studio notation, or "" when it uses anything the studio lacks."""
+    from ..equations import parse_equation
+
+    if "^" in expr:  # xor here, but a power in the studio
+        return ""
+    try:
+        parse_equation(expr)
+    except ValueError:
+        return ""
+    # Only the notation changes: ** becomes ^, and spaces go around binary + and - alone.
+    text = re.sub(r"\s+", "", expr).replace("**", "^")
+    return re.sub(r"(?<=[\w.)])(?<![\d.][eE])[+-]", r" \g<0> ", text)
+
+
 @section("formula")
 def _formula_section(name: str, table: dict[str, Any], source: str, replace: bool) -> None:
     t = dict(table)
@@ -144,6 +185,7 @@ def _formula_section(name: str, table: dict[str, Any], source: str, replace: boo
         degree=float(t.pop("degree", 2.0)),
         bailout=float(t.pop("bailout", 2.0)),
         description=str(t.pop("description", expr)),
+        equation=_studio_equation(expr),
         replace=replace,
     )
     if t:
@@ -178,6 +220,11 @@ def escape_field(
     uses_view=True,
     param_docs={
         "formula": "Which fractal to draw.",
+        "equation": "Custom z recurrence. Leave empty to use the named formula.",
+        "coefficients": "Real slider values for the custom equation.",
+        "julia_mode": "Start the custom equation at each pixel instead of using the pixel as c.",
+        "bailout": "Escape radius for the custom equation.",
+        "degree": "Power for smoothing custom escape counts. Use 1 for plain counts.",
         "max_iter": "More shows finer detail at the edges, but takes longer.",
         "c": "The constant that shapes a Julia set. Small changes make very different shapes. Mandelbrot-style formulas ignore it.",
         "k": "An extra ingredient some formulas use, like the Phoenix fractal. Most ignore it.",
@@ -188,13 +235,25 @@ def escape_field(
         "cyclic": "Wrap the colors around instead of stopping at the end. Rarely needed.",
         "interior": "Color of the set itself, as RGB from 0 to 1.",
     },
-    ranges={"max_iter": (10, 5000, 10), "k": (-1.5, 1.5), "density": (0.005, 0.5), "gamma": (0.2, 3.0)},
+    ranges={
+        "max_iter": (10, 5000, 10),
+        "k": (-1.5, 1.5),
+        "density": (0.005, 0.5),
+        "gamma": (0.2, 3.0),
+        "bailout": (1.01, 100.0),
+        "degree": (1.0, 8.0),
+    },
     choices={"formula": FORMULAS.names, "coloring": ["histogram", "smooth"]},
 )
 def escape_time(
     ctx,
     *,
     formula: str = "mandelbrot",
+    equation: str = "",
+    coefficients: dict[str, float] | None = None,
+    julia_mode: bool = False,
+    bailout: float = 2.0,
+    degree: float = 2.0,
     max_iter: int = 500,
     c: complex = -0.7269 + 0.1889j,
     k: float = -0.5,
@@ -208,15 +267,58 @@ def escape_time(
     """The Mandelbrot and Julia family. Each point is colored by how quickly it flies off to infinity."""
     if int(max_iter) < 1:
         raise ValueError(f"max_iter must be >= 1, got {max_iter!r}")
-    fkey = field_ctx_key(ctx, "escape_field", formula=formula, max_iter=max_iter, c=c, k=k)
+    if equation != "":
+        from .. import equation_kernel, progress
+        from ..equations import parse_equation
 
-    def _field() -> tuple[np.ndarray, np.ndarray]:
-        return ctx.plane_strips(
-            lambda a, b: escape_field(a, b, max_iter, formula, c, k)
+        if int(max_iter) > 5000:
+            raise ValueError("Custom equations support at most 5000 iterations")
+        if not 1 < bailout <= 1e6 or not 1 <= degree <= 64:
+            raise ValueError(
+                "Custom equations need 1 < bailout <= 1000000 and 1 <= degree <= 64"
+            )
+        if coefficients is not None and not isinstance(coefficients, dict):
+            raise ValueError("Equation coefficients must be a table of slider values")
+        parsed = parse_equation(equation)
+        values = parsed.values(coefficients or {})
+        fkey = field_ctx_key(
+            ctx,
+            "equation_field",
+            program=parsed.program,
+            values=tuple(values),
+            julia=julia_mode,
+            c=c,
+            k=k,
+            bailout=bailout,
+            degree=degree,
+            max_iter=max_iter,
         )
 
+        def field(a, b):
+            counts, escaped = equation_kernel.equation_kernel(
+                a,
+                b,
+                int(max_iter),
+                parsed.program,
+                values,
+                julia_mode,
+                complex(c),
+                float(k),
+                bailout**2,
+                math.log(degree),
+                progress.units(a.shape[0]),
+            )
+            return counts, escaped.astype(bool)
+    else:
+        fkey = field_ctx_key(
+            ctx, "escape_field", formula=formula, max_iter=max_iter, c=c, k=k
+        )
+
+        def field(a, b):
+            return escape_field(a, b, max_iter, formula, c, k)
+
     def raw():
-        return field_cached(fkey, _field, owned=True)
+        return field_cached(fkey, lambda: ctx.plane_strips(field), owned=True)
 
     pal = get_palette(palette)
     if coloring == "histogram" and type(pal) is Palette and not tone.in_session():

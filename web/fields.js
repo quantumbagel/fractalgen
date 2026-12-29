@@ -264,6 +264,66 @@ export function hsv(hue, saturation, value, out) {
     }
 }
 
+const over = (base, mixed, alpha) => clip(base * (1 - alpha) + mixed * alpha);
+
+// One loop per mode, numbered like _MODES in fractalgen/composite.py.
+function blendBlock(base, top, alpha, mode, out, start, stop) {
+    let i = start, k = 0;
+    switch (mode) {
+        case 0:
+            for (; i < stop; i++, k++) out[i] = over(base[i], top[i], alpha[k]);
+            break;
+        case 1:
+            for (; i < stop; i++, k++) out[i] = over(base[i], clip(base[i]) * top[i], alpha[k]);
+            break;
+        case 2:
+            for (; i < stop; i++, k++) out[i] = over(base[i], 1 - (1 - clip(base[i])) * (1 - top[i]), alpha[k]);
+            break;
+        case 3:
+            for (; i < stop; i++, k++) {
+                // Pick a half by multiplying with 0 or 1, which is exact. Noisy pictures
+                // make a branch here several times slower.
+                const a = clip(base[i]), b = top[i], high = Math.min(Math.floor(2 * a), 1);
+                out[i] = over(base[i], 2 * a * b * (1 - high) + (1 - 2 * (1 - a) * (1 - b)) * high, alpha[k]);
+            }
+            break;
+        case 4:
+            for (; i < stop; i++, k++) {
+                const a = clip(base[i]), b = top[i];
+                out[i] = over(base[i], (1 - 2 * b) * a * a + 2 * b * a, alpha[k]);
+            }
+            break;
+        case 5:
+            for (; i < stop; i++, k++) out[i] = over(base[i], clip(base[i]) + top[i], alpha[k]);
+            break;
+        case 6:
+            for (; i < stop; i++, k++) out[i] = over(base[i], Math.abs(clip(base[i]) - top[i]), alpha[k]);
+            break;
+        case 7:
+            for (; i < stop; i++, k++) out[i] = over(base[i], Math.max(clip(base[i]), top[i]), alpha[k]);
+            break;
+        case 8:
+            for (; i < stop; i++, k++) out[i] = over(base[i], Math.min(clip(base[i]), top[i]), alpha[k]);
+            break;
+        default:
+            throw new RangeError('Unknown blend mode ' + mode);
+    }
+}
+
+export function composite(base, top, mask, mix, mode, out) {
+    const alpha = new Float64Array(Math.min(3072, out.length)).fill(mix);
+    for (let start = 0; start < out.length; start += alpha.length) {
+        const stop = Math.min(start + alpha.length, out.length);
+        if (mask) {
+            for (let i = start, k = 0; i < stop; i += 3, k += 3) {
+                const luma = 0.2126 * mask[i] + 0.7152 * mask[i + 1] + 0.0722 * mask[i + 2];
+                alpha[k] = alpha[k + 1] = alpha[k + 2] = clip(luma) * mix;
+            }
+        }
+        blendBlock(base, top, alpha, mode, out, start, stop);
+    }
+}
+
 export function uniform(stops, values, out, gain, bg) {
     const n = stops.length / 3 - 1;
     for (let k = 0; k < values.length; k++) {

@@ -129,12 +129,49 @@ Run `fractalgen gui` to launch the local web interface:
 
 - Browse thumbnails, search, or use the **Variations** for random tweaks on existing presets.
 - Pan, zoom, and rotate interactively. The app automatically shows the framing for your screen or chosen preset.
-- There are many customization options:
-  - math parameters in **Look**
-  - palettes and exposure in **Color**
-  - post-processing effects in **Effects** and **Layers**
+- **Graph** and **Code** edit the same recipe. On a phone, tap **Inspect** to see the settings of the selected block.
 - Holding `\` compares with the initial preset. Full undo and redo history tracks all changes.
-- Click **Save wallpaper** to export at full resolution (with optional 2x/3x supersampling), or **Save as recipe** to create a custom TOML file with your configuration that can be reused later.
+- Click **Export wallpaper** to export at full resolution (with optional 2x/3x supersampling), or **Save as recipe** to create a custom TOML file with your configuration that can be reused later.
+
+### Graph
+
+Select a block to inspect its settings beside the preview. Drag its header to arrange the canvas, drag empty space to pan, and use **Fit graph** to see the pipeline. Moving a block on the canvas does not change the render. Use **Add block** or the **+** on a wire to insert a layer or effect. Reconnect ports, drop a block on a wire, or use the block menu to change the render order, bypass, duplicate or remove it.
+
+Choose **Add block → Blend another look** to mix in another generator. The new branch copies the chosen look’s generator, parameters, colors, view and tone, not its layers, effects or existing branches. Edit it independently. On a blend, **Input** is the bottom picture, **Top** is the picture added over it, and **Mix** controls its contribution. An optional **Mask** reads another picture’s luminance: brighter regions show more of Top.
+
+Use **+** on a branch wire to apply an effect to just that connection, or **Use as output** to choose the picture that feeds the shared layer stack. Global effects run after the layers. One picture can feed several inputs. Unused branches stay editable but aren’t rendered. The graph supports up to 16 branch blocks, including up to four extra generators. Loops are rejected. Connections pass RGB images, not raw orbits or simulation state. Saved recipes and links preserve the settings and connections, not canvas positions.
+
+Paste [examples/branches.toml](examples/branches.toml) into **Code** to try a second generator feeding both a glow effect and a mask. Or render it locally:
+
+```sh
+fractalgen --load examples/branches.toml render double_exposure --size 1920x1080
+```
+
+### Code
+
+Edit the current frame as one TOML `[recipe.current]` document. Place the cursor on a setting to see available controls. **Insert** adds layers, effects or tone settings. **Apply** (⌘/Ctrl+Enter) commits one undoable edit. The preview, exports and shared links use only applied changes. Unapplied code survives switching to Graph; if the picture changes, choose which version to keep.
+
+The editor regenerates TOML on Apply, so comments and hand formatting are not preserved. The document covers the current frame, not a multi-recipe file, inheritance or portrait overrides. Change the screen shape first to edit another framing.
+
+## Formula Studio
+
+Open an escape-time look such as `mandelbrot_cosmic`, select **Generator** in Graph and edit **Next z** in the inspector. Enter `z^2 + c + 0.1*a*zp + 0.05*b*conj(z)` and press **Apply** or Enter. Try dragging `a` through zero to change how much the previous point influences the next one. Edits stay in the text box until applied. Picking a named formula switches back to the preset renderer.
+
+- **Explore and evolve** sketches a 3×3 grid when there are two adjustable values. Choose a tile to adopt both values. These low-iteration sketches omit effects and may miss details at deep zooms.
+- **Pick a Julia constant** links a map of `c` to a Julia preview. Drag or use the arrow keys, then choose **Use this constant**. Undo restores your previous view.
+- **Evolve** tries a change to the equation itself. Cycle through alternatives, evolve the one you like, or undo the mutation.
+- **Save as recipe** keeps the equation and its values together. In the browser, **More → Share link** also carries them; the recipient needs no plugin.
+
+Write only the right-hand side of the recurrence. Use `*` explicitly and `^` or `**` for integer powers 1–8. `z` is the current point, `zp` the previous point (initially zero), `n` the iteration starting at zero, and `k` a real setting. Normally `c` is the pixel and `z` starts at zero; **Julia set** swaps in the pixel for the initial `z` and uses a fixed `c`.
+
+Available functions: `sin`, `cos`, `exp`, `abs` (magnitude), `conj`, `re`, `im`, and `fold` (absolute value of each component). Constants: `i` or `j`, `pi`, `e`. Other single lowercase letters become real sliders, up to eight. New sliders start at 1 in the editor; omitted coefficients in a hand-authored recipe are zero. Equations are limited to 256 characters, 128 operations, depth 32 and 5,000 iterations. Set **Color smoothing** to 1 for plain counts.
+
+Try the three editable recipes in [examples/studio.toml](examples/studio.toml):
+
+```sh
+fractalgen --load examples/studio.toml gui
+fractalgen --load examples/studio.toml render studio_echo studio_fold studio_tide --size 1920x1080
+```
 
 ## Concepts
 

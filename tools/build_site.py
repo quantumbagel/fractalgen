@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sys
 import urllib.request
@@ -57,6 +58,37 @@ def runtime(folder: Path) -> None:
             pending.extend(package["depends"])
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda name: download(folder, name, assets[name]), assets))
+
+
+def reuse_gallery(site: Path) -> None:
+    # Fetch data only: never copy JavaScript from the previous deployment.
+    base = "https://quantumbagel.net/fractalgen/"
+    with urllib.request.urlopen(base + "gallery.js", timeout=30) as response:
+        raw = response.read(256 * 1024).decode().strip()
+    files = json.loads(raw.removeprefix("export default ").removesuffix(";"))
+    if not isinstance(files, dict) or not files or len(files) > 1024:
+        raise ValueError("Invalid published gallery")
+    paths = set()
+    for pair in files.values():
+        if not isinstance(pair, dict) or pair.keys() != {"land", "port"}:
+            raise ValueError("Missing gallery orientation")
+        for path in pair.values():
+            if not re.fullmatch(r"\./gallery/[a-f0-9]{24}\.png", path):
+                raise ValueError("Unexpected thumbnail path")
+            paths.add(path[2:])
+    (site / "gallery").mkdir(exist_ok=True)
+
+    def fetch(path):
+        with urllib.request.urlopen(base + path, timeout=45) as response:
+            data = response.read(512 * 1024)
+        if not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB\x60\x82"):
+            raise ValueError(f"Bad gallery image: {path}")
+        (site / path).write_bytes(data)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(fetch, sorted(paths)))
+    (site / "gallery.js").write_text("export default " + json.dumps(files) + ";\n", encoding="utf-8")
+    print(f"Reused {len(paths)} published images")
 
 
 def gallery(site: Path) -> None:
@@ -136,7 +168,9 @@ def bundle(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    previews = parser.add_mutually_exclusive_group()
+    previews.add_argument("--reuse-gallery", action="store_true", help="copy existing published thumbnails without rendering")
+    previews.add_argument(
         "--thumbnails",
         action="store_true",
         help="pre-render the built-in gallery (recommended for hosting)",
@@ -151,6 +185,8 @@ if __name__ == "__main__":
     bundle(SITE, args.public_url)
     if args.thumbnails:
         gallery(SITE)
+    elif args.reuse_gallery:
+        reuse_gallery(SITE)
     size = sum(p.stat().st_size for p in SITE.rglob("*") if p.is_file())
     print(
         f"{SITE} ({size / 2**20:.1f} MiB)\nPreview: python -m http.server 8000 --bind 127.0.0.1 --directory build/site"

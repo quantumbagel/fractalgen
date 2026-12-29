@@ -9,11 +9,14 @@ TOML formulas show up automatically.
 API (JSON unless noted)
 -----------------------
 GET  /api/catalog                     generators (+ param schema), recipes, palettes, effects, layer types,
-                                      tone / background keys, blend modes, fonts, presets, map/flow `coeffs`
+                                      tone / background keys, blend modes, fonts, presets, map/flow `coeffs`,
+                                      formula_templates {name: {source, julia, bailout, degree}} for the studio
 GET  /api/state?recipe=NAME&w=&h=     a recipe resolved to an editable *state*
 POST /api/render   {state}            -> image/png (204 if the same client asked for a newer seq meanwhile)
                                       headers: X-Render-Ms, X-View-Extent "half_w,half_h" (view generators;
                                       for the frame size `extent_size` [w, h] if given), X-Layer-Boxes (JSON)
+POST /api/source   {state}            -> {source}: the look as editable TOML (see source.py)
+                   {state, source}    -> {state, source}: the edited TOML checked and read back; saves nothing
 POST /api/save     {name, state, overwrite}  -> writes custom/NAME.toml and registers it
 POST /api/export   {state, width, height, format, name, supersample, jpeg_quality, destination}
                                       -> {job}; full-size render in the background. destination "folder"
@@ -33,9 +36,12 @@ A *state* is::
      "params": {...}, "view": {"center": [re, im], "half_width": h, "rotation": deg, "fit": "fill"} | null,
      "tone": {...}, "post": [{"op": "vignette", "value": 0.3}, ...],
      "layers": [{"type": "text", "text": "HI", ...}, ...], "background": {...},
+     "pipeline": {} | {"nodes": [{"id": "a", "type": "source", ...}, ...], "output": "a"},
      "width": 640, "height": 360, "seq": 12, "client": "a1b2"}
 
-List items may carry an ``id`` (the page's own key); it is ignored.
+List items may carry an ``id`` (the page's own key); it is ignored. Pipeline nodes are the
+exception: other nodes refer to their ``id``. A state without ``pipeline`` (or with null)
+keeps its recipe's; ``{}`` removes it.
 """
 
 from __future__ import annotations
@@ -76,7 +82,7 @@ from ..labels import label_for
 from ..mask import MASK_KEYS
 from ..post import POST_OPS, check_post, post_to_legacy
 from ..tone import TONE_KEYS
-from ..recipe import RECIPES, Recipe, _merge_edits
+from ..recipe import RECIPES, Recipe, _merge_edits, check_pipeline
 
 STATIC = Path(__file__).resolve().parent / "static"
 _COLOR_WORDS = ("color", "colour", "tint", "bg", "background", "interior", "glow", "metal", "teal", "plum", "violet")
@@ -212,6 +218,7 @@ def catalog() -> dict[str, Any]:
             "default_view": jsonable(g.default_view),
             "params": params,
         }
+    from ..generators.escape import FORMULAS
     from ..generators.fields import VECTOR_FIELDS
     from ..generators.flows import FLOWS
     from ..generators.maps import MAPS
@@ -225,6 +232,7 @@ def catalog() -> dict[str, Any]:
     return {
         "generators": gens,
         "coefficients": coeff_sets,
+        "formula_templates": {n: t for n, f in FORMULAS.items() if (t := f.template)},
         "recipes": [
             {"name": n, "generator": r.generator, "description": r.description, "tags": list(r.tags),
              "category": GENERATORS.get(r.generator).category if r.generator in GENERATORS else "misc",
@@ -260,7 +268,11 @@ def _platform() -> str:
 
 
 def recipe_state(name: str, w: int, h: int) -> dict[str, Any]:
-    r = RECIPES.get(name)
+    return resolved_state(RECIPES.get(name), name, w, h)
+
+
+def resolved_state(r: Recipe, name: str | None, w: int, h: int) -> dict[str, Any]:
+    """``r`` as an editable state for one frame size; ``name`` is the registered recipe it edits."""
     spec, params, view = r.resolve(w, h)
     palette = params.pop("palette", None)
     return {
@@ -273,6 +285,7 @@ def recipe_state(name: str, w: int, h: int) -> dict[str, Any]:
         "post": jsonable(r.resolve_post(w, h)),
         "tone": jsonable(r.resolve_tone(w, h)),
         **dict(zip(("layers", "background"), jsonable(list(r.resolve_layers(w, h))))),
+        "pipeline": jsonable(r.pipeline),
         "width": w,
         "height": h,
     }
@@ -324,6 +337,8 @@ def state_edits(state: dict[str, Any], base: Recipe) -> dict[str, Any]:
         edits["post"] = post
     if state.get("palette") != ref["palette"]:
         edits["palette"] = state.get("palette")
+    if state.get("pipeline") is not None and state["pipeline"] != ref["pipeline"]:
+        edits["pipeline"] = state["pipeline"]
     return edits
 
 
@@ -391,6 +406,7 @@ def state_recipe(state: dict[str, Any], name: str = "gui") -> Recipe:
             # Pans and zooms keep the recipe's own exposure (see tone.py): tone is
             # measured on that recipe's anchor view, in whichever orientation renders.
             tone_from=(base.tone_from or base.name) if gen.uses_view else "",
+            pipeline=e.get("pipeline", base.pipeline),
         )
     view = dict(state.get("view") or {}) if gen.uses_view else {}
     layers, background = state_layers(state)
@@ -406,6 +422,7 @@ def state_recipe(state: dict[str, Any], name: str = "gui") -> Recipe:
         layers=layers,
         background=background,
         tone_view={} if gen.uses_view else None,  # expose as at the generator's default view
+        pipeline=state.get("pipeline") or {},
     )
 
 
@@ -563,6 +580,7 @@ def cli_command(state: dict[str, Any], width: int, height: int) -> str:
             "tone": {},
             "layers": [],
             "background": {},
+            "pipeline": {},
         }
         g = GENERATORS.get(gen)
         if g:
@@ -579,6 +597,8 @@ def cli_command(state: dict[str, Any], width: int, height: int) -> str:
                     "fit": (g.default_view or {}).get("fit", "fill"),
                 }
 
+    if state.get("pipeline") is not None and check_pipeline(state["pipeline"]) != ref["pipeline"]:
+        raise ValueError("A command cannot carry pipeline changes; save the look first, then copy its command")
     if state.get("palette") != ref.get("palette") and state.get("palette") is not None:
         parts.extend(["--palette", _shell_quote(_fmt_palette_cli(state["palette"]))])
     pdiff = _diff_maps(state.get("params") or {}, ref.get("params") or {})
@@ -665,6 +685,8 @@ def thumb_fingerprint(recipe_name: str, w: int, h: int) -> str:
         "w": w,
         "h": h,
     }
+    if st["pipeline"]:  # left out when empty, so existing thumbnails stay valid
+        payload["pipeline"] = st["pipeline"]
     blob = json.dumps(jsonable(payload), sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(blob).hexdigest()
 
@@ -810,6 +832,12 @@ class Renderer:
             else:
                 self._waiting.pop(client, None)
 
+    def encode_png(self, rgb: np.ndarray) -> bytes:
+        """The preview's PNG bytes. The browser worker overrides this (see web/backend.py)."""
+        buf = io.BytesIO()
+        to_image(rgb).save(buf, format="PNG", compress_level=1)
+        return buf.getvalue()
+
     def render_png(self, state: dict[str, Any]) -> tuple[bytes | None, float, str, str]:
         _validate_render_state(state)
         seq = int(state.get("seq", 0))
@@ -836,8 +864,7 @@ class Renderer:
             # A newer edit may have arrived during the expensive render itself.
             if seq < self.latest[client]:
                 return None, 0.0, "", ""
-            buf = io.BytesIO()
-            to_image(rgb).save(buf, format="PNG", compress_level=1)
+            png = self.encode_png(rgb)
             extent = ""
             if recipe.spec.uses_view:
                 _, _, view = recipe.resolve(w, h)
@@ -846,7 +873,7 @@ class Renderer:
             layers, _ = recipe.resolve_layers(w, h)
             boxes = json.dumps(layering.layer_boxes(layers, w, h)) if layers else ""
             self.hints[client] = found
-            return buf.getvalue(), (time.perf_counter() - t0) * 1000.0, extent, boxes
+            return png, (time.perf_counter() - t0) * 1000.0, extent, boxes
 
 
 def render_export(path: Path, state: dict[str, Any], w: int, h: int, fmt: str, body: dict[str, Any]) -> None:
@@ -1202,6 +1229,10 @@ def make_handler(renderer: Renderer, exports: Exports, thumbs: ThumbQueue | None
                     w = int(body.get("width", st.get("width", 640)))
                     h = int(body.get("height", st.get("height", 360)))
                     self._json({"command": cli_command(st, w, h)})
+                elif url.path == "/api/source":
+                    from .source import source_api  # it builds on this module
+
+                    self._json(source_api(body))
                 else:
                     self._send(404, b"not found", "text/plain")
             except Exception as exc:

@@ -1,0 +1,588 @@
+/* The graph view (js/graph.js). Load after app.css, whose tokens and controls it uses.
+   It fills its container, so the pane around it sets the size. */
+.graph {
+    --edge: #46464b;
+    --wire: #86868f;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg1);
+}
+.graph-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    min-height: 48px;
+    padding: 0 12px 0 16px;
+    border-bottom: 1px solid var(--line);
+}
+.graph-bar h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+/* clip, unlike hidden, also stops the browser from scrolling the canvas to a focused control. */
+.graph-view {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    overflow: clip;
+    cursor: grab;
+    background: var(--bg)
+        radial-gradient(circle at 1px 1px, #303035 1px, transparent 1.5px);
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+.graph-view input,
+.graph-view textarea {
+    -webkit-user-select: text;
+    user-select: text;
+}
+.graph-view.drag-pan,
+.graph-view.drag-node {
+    cursor: grabbing;
+}
+.graph-view.drag-link {
+    cursor: crosshair;
+}
+.graph-view.busy .graph-node,
+.graph-view.busy .graph-plus {
+    pointer-events: none;
+}
+.graph-world {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+}
+.graph-view.glide,
+.graph-view.glide .graph-world {
+    transition:
+        transform 220ms var(--ease),
+        background-position 220ms var(--ease),
+        background-size 220ms var(--ease);
+}
+
+/* ---------------------------------------------------------------- wires ---- */
+.graph-wires {
+    position: absolute;
+    top: 0;
+    left: 0;
+    overflow: visible;
+    pointer-events: none;
+}
+.graph-wires.held {
+    z-index: 5;
+}
+.graph-wires path {
+    fill: none;
+    stroke: var(--wire);
+    stroke-width: 1.5;
+}
+.graph-wires .fill {
+    stroke-dasharray: 2 5;
+    stroke-linecap: round;
+    opacity: 0.8;
+}
+.graph-wires .off {
+    stroke-dasharray: 5 5;
+    opacity: 0.6;
+}
+.graph-wires .loose {
+    opacity: 0.25;
+}
+.graph-wires .drop {
+    stroke: var(--accent);
+    stroke-width: 2.5;
+}
+.graph-wires .bad {
+    stroke: var(--danger);
+    stroke-dasharray: 5 5;
+}
+
+.graph-plus.icon-btn {
+    position: absolute;
+    z-index: 1;
+    min-width: 22px;
+    width: 22px;
+    height: 22px;
+    margin: -11px;
+    padding: 0;
+    background: var(--bg2);
+    border-color: var(--edge);
+    border-radius: 50%;
+    opacity: 0;
+    transition:
+        opacity 150ms var(--ease),
+        color 150ms var(--ease),
+        border-color 150ms var(--ease);
+}
+.graph-view:hover .graph-plus,
+.graph-plus:focus-visible {
+    opacity: 1;
+}
+.graph-view.busy .graph-plus {
+    opacity: 0;
+}
+.graph-plus.icon-btn:hover:not(:disabled) {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--bg2);
+}
+
+/* ---------------------------------------------------------------- blocks ---- */
+.graph-node {
+    position: absolute;
+    z-index: 2;
+    background: var(--bg2);
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    cursor: default;
+}
+.graph-node.on {
+    z-index: 3;
+    border-color: var(--accent);
+}
+.graph-node.off,
+.graph-node.idle {
+    border-style: dashed;
+}
+.graph-node.off .graph-title,
+.graph-node.off .graph-body {
+    opacity: 0.5;
+}
+.graph-node.refused > * {
+    opacity: 0.4;
+}
+.graph-node.target {
+    border-color: var(--accent);
+}
+.graph-node.moving {
+    z-index: 4;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+}
+.graph-head {
+    display: flex;
+    align-items: center;
+    height: 46px;
+    padding-right: 8px;
+    border-bottom: 1px solid var(--line2);
+}
+.graph-title {
+    flex: 1;
+    align-self: stretch;
+    min-width: 0;
+    padding: 0 4px 0 15px;
+    overflow: hidden;
+    background: none;
+    border: 0;
+    border-radius: 9px 9px 0 0;
+    font-size: 14px;
+    font-weight: 600;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: grab;
+    touch-action: none;
+}
+.graph-title:focus-visible {
+    outline-offset: -3px;
+}
+.graph-off {
+    flex: none;
+    color: var(--muted);
+    font-size: 12px;
+}
+.graph-body {
+    padding: 10px 15px 13px;
+}
+
+.graph-port {
+    position: absolute;
+    z-index: 1;
+    width: 11px;
+    height: 11px;
+    background: var(--bg);
+    border: 2px solid var(--text2);
+    border-radius: 50%;
+    cursor: crosshair;
+}
+.graph-port.in {
+    left: -1px;
+    transform: translate(-50%, -50%);
+}
+.graph-port.out {
+    right: -1px;
+    transform: translate(50%, -50%);
+}
+.graph-port.fixed {
+    border-color: var(--wire);
+    cursor: inherit;
+}
+.graph-port.unset {
+    border-style: dotted;
+}
+.graph-port:not(.fixed)::after {
+    content: "";
+    position: absolute;
+    inset: -10px;
+    border-radius: 50%;
+}
+.graph-port:not(.fixed):hover {
+    background: var(--accent);
+}
+.graph-node.on .graph-port,
+.graph-port:not(.fixed):hover,
+.graph-node.target .graph-port {
+    border-color: var(--accent);
+}
+
+/* ---------------------------------------------------------------- settings in a block ---- */
+.graph-label,
+.graph-fact > span:first-child {
+    color: var(--text2);
+}
+.graph-fact {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 0;
+    white-space: nowrap;
+}
+.graph-value {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+}
+/* What a blend reads. The height keeps each row beside its port (BLEND_Y in graph.js). */
+.graph-read {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 32px;
+    white-space: nowrap;
+}
+.graph-read > .graph-label {
+    flex: none;
+    width: 38px;
+}
+.graph-read > :last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.graph-more {
+    padding: 6px 0 0;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 16px;
+}
+.graph-more.bad {
+    color: #f4c6c7;
+}
+.graph-rule {
+    height: 1px;
+    margin: 10px 0 4px;
+    background: var(--line2);
+}
+
+/* Label and number on one line with the slider under them; a one-letter name fits on the slider's own line. */
+.graph-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2px 8px;
+    padding: 5px 0;
+}
+.graph-field .graph-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.graph-field .slider {
+    display: contents;
+}
+.graph-field .slider input[type="range"] {
+    grid-area: 2 / 1 / 3 / -1;
+    width: 100%;
+    height: 16px;
+    margin: 0;
+}
+.graph-field .slider .num {
+    grid-area: 1 / 2;
+    width: 64px;
+    padding: 3px 7px;
+    background: var(--bg3);
+    border-color: transparent;
+    -moz-appearance: textfield;
+    appearance: textfield;
+}
+/* Short numbers leave their label more room. */
+@supports (field-sizing: content) {
+    .graph-field .slider .num {
+        width: auto;
+        min-width: 48px;
+        max-width: 80px;
+        field-sizing: content;
+    }
+}
+.graph-field .slider .num::-webkit-inner-spin-button {
+    display: none;
+}
+.graph-field .slider .num:focus {
+    border-color: var(--accent);
+}
+.graph-field .slider .unit {
+    display: none;
+}
+.graph-field.short {
+    grid-template-columns: 14px minmax(0, 1fr) auto;
+}
+.graph-field.short .graph-label {
+    font-family: var(--mono);
+    font-size: 14px;
+    color: var(--text);
+}
+.graph-field.short .slider input[type="range"] {
+    grid-area: 1 / 2;
+}
+.graph-field.short .slider .num {
+    grid-area: 1 / 3;
+}
+.graph-node.on input[type="range"] {
+    accent-color: var(--accent);
+}
+
+.graph-field.wrap {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 12px;
+}
+.graph-field.wrap > select,
+.graph-field.wrap > input,
+.graph-field.wrap > .graph-palette {
+    flex: 1 1 110px;
+    width: 0;
+}
+.graph-field .color-input input[type="text"] {
+    width: 76px;
+}
+.graph-palette {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+}
+.graph-palette .swatch {
+    height: 10px;
+    border-radius: 2px;
+}
+.graph-palette select {
+    width: 100%;
+}
+.graph-pick {
+    justify-content: space-between;
+    width: 100%;
+    margin-bottom: 6px;
+    padding: 6px 8px;
+}
+
+.graph-equation {
+    display: block;
+    margin: 4px 0 0;
+    font-size: 14px;
+    line-height: 24px;
+    overflow-wrap: anywhere;
+}
+.graph-equation b {
+    color: var(--accent);
+    font-weight: inherit;
+}
+
+.graph-shot {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    margin: 4px auto 2px;
+    overflow: hidden;
+    background: #000000;
+    border-radius: 3px;
+}
+.graph-shot.tall {
+    width: auto;
+    height: 200px;
+}
+.graph-shot.transparent {
+    background: repeating-conic-gradient(#7a7a7a 0% 25%, #a8a8a8 0% 50%) 0 0 /
+        12px 12px;
+}
+.graph-shot img {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+/* ---------------------------------------------------------------- tools and popups ---- */
+.graph-tools {
+    position: absolute;
+    z-index: 5;
+    left: 16px;
+    bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.graph-zoom {
+    display: flex;
+    align-items: center;
+    padding: 1px;
+    background: var(--bg3);
+    border: 1px solid var(--line2);
+    border-radius: var(--r-sm);
+}
+.graph-percent {
+    min-width: 52px;
+    font-variant-numeric: tabular-nums;
+}
+.graph-tools .btn.ghost {
+    background: var(--bg);
+}
+.graph-hint {
+    position: absolute;
+    z-index: 6;
+    max-width: 228px;
+    padding: 6px 10px;
+    background: var(--bg3);
+    border: 1px solid var(--line2);
+    border-radius: var(--r-sm);
+    font-size: 12px;
+    line-height: 16px;
+    pointer-events: none;
+}
+.graph-hint.bad {
+    background: #221314;
+    border-color: rgba(229, 72, 77, 0.5);
+    color: #f4c6c7;
+}
+.graph-heard {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.graph-pop {
+    min-width: 0;
+    outline: none;
+}
+.graph-pop .dd-item:focus-visible {
+    outline-offset: -2px;
+}
+.graph-pop .dd-item:disabled {
+    background: none;
+}
+.graph-chooser {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    overflow: hidden;
+}
+.graph-chooser-head {
+    flex: none;
+    padding: 12px 12px 8px;
+}
+.graph-chooser-title {
+    margin-bottom: 8px;
+    font-weight: 600;
+}
+.graph-chooser-head .note {
+    margin: 0 0 8px;
+    font-size: 12px;
+    line-height: 16px;
+}
+.graph-chooser-head input {
+    width: 100%;
+}
+.graph-options {
+    flex: 1;
+    min-height: 0;
+    padding: 0 4px 4px;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+.graph-options .dd-item.on {
+    background: var(--bg3);
+}
+.graph-options .chip {
+    margin-left: 4px;
+}
+.graph-options .empty {
+    padding: 16px 12px;
+}
+.graph-chooser-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex: none;
+    padding: 10px 12px;
+    border-top: 1px solid var(--line);
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+    .graph-bar .btn,
+    .graph-tools .btn,
+    .graph-chooser-foot .link {
+        min-height: 44px;
+    }
+    .graph-zoom .icon-btn {
+        min-width: 44px;
+        height: 42px;
+    }
+    .graph-tools {
+        left: 8px;
+        bottom: 8px;
+    }
+    /* Blocks are scaled, so targets grow by as much to stay a fingertip wide. */
+    .graph-port:not(.fixed)::after {
+        inset: calc((11px - 40px * var(--unzoom)) / 2 - 2px);
+    }
+    .graph-menu.icon-btn {
+        min-width: min(
+            40px * var(--unzoom),
+            72px
+        ); /* leaves room for the title */
+        height: 44px;
+        margin-right: -8px;
+    }
+    .graph-plus.icon-btn {
+        opacity: 1;
+    }
+    .graph-plus.icon-btn::after {
+        content: "";
+        position: absolute;
+        inset: calc((22px - 40px * var(--unzoom)) / 2);
+        border-radius: 50%;
+    }
+    .graph-view.busy .graph-plus {
+        opacity: 0;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .graph-view.glide,
+    .graph-view.glide .graph-world,
+    .graph-plus.icon-btn {
+        transition: none;
+    }
+}

@@ -12,64 +12,65 @@ import {
   reorderEffect, reorderLayer, resetPath, resetView, selectLayer, setBackground, setEffect, setLayer, setPalette,
   setPath, setQuick, showError, surprise,
 } from "./store.js";
-import { Thumb } from "./overlays.js";
+import { paramsFor } from "./graph.js";
+import { FormulaStudio, FormulaParameters } from "./studio.js";
 import { apiUpload, deepEq, fmtNum } from "./util.js";
 
 // ---------------------------------------------------------------- Look ----
 
-export function LookPanel() {
+function Setting({ spec }) {
+  const { params, generator } = S.state;
+  const info = S.catalog.coefficients[generator];
+  const path = `params.${spec.name}`;
+  return html`<${Control} spec=${spec} value=${params[spec.name]}
+    modified=${isModified(path)} onReset=${() => {
+      if (spec.name === info?.via) params.coeffs = S.baseline.params.coeffs;
+      resetPath(path);
+    }}
+    onChange=${(value) => {
+      if (spec.name === info?.via) params.coeffs = null;
+      setPath(path, value);
+    }} />`;
+}
+
+/** Use exactly the same grouping as the blocks, including parameters not shown inline. */
+export function LookPanel({ block = "parameters", onSelect } = {}) {
   const st = S.state;
   const g = genSpec();
-  const info = st.recipe ? recipeInfo(st.recipe) : null;
-  const coeffInfo = S.catalog.coefficients[st.generator];
-  const skip = new Set(["palette", ...(coeffInfo ? ["coeffs"] : [])]);
-  const params = (g?.params || []).filter((p) => !skip.has(p.name));
+  const info = S.catalog.coefficients[st.generator];
+  const formula = st.generator === "escape_time" && g.params.find((p) => p.name === "formula");
+  const params = paramsFor(block).filter((p) => !(p.name === "coeffs" && info));
   const basic = params.filter((p) => !p.advanced);
+  const more = params.filter((p) => p.advanced);
+  const row = (p) => html`<${Setting} key=${p.name} spec=${p} />`;
+  const editing = block === "generator";
+  const label = st.generator.replace(/_/g, " ");
   const q = S.ui.filter.trim().toLowerCase();
-  const advanced = params.filter((p) => p.advanced && (!q || `${p.name} ${p.label} ${p.doc}`.toLowerCase().includes(q)));
-  const nAdv = params.filter((p) => p.advanced).length + (coeffInfo ? 1 : 0);
-
-  const row = (p) => html`<${Control} key=${p.name} spec=${p} value=${st.params[p.name]}
-    modified=${isModified(`params.${p.name}`)} onReset=${() => resetPath(`params.${p.name}`)}
-    onChange=${(v) => {
-      if (coeffInfo && p.name === coeffInfo.via) st.params.coeffs = null; // a different map has its own coefficients
-      setPath(`params.${p.name}`, v);
-    }} />`;
-
-  return html`
-    <div class="panel">
-      <div class="look-card">
-        <div class="look-thumb">${st.recipe ? html`<${Thumb} recipe=${st.recipe} orient="land" key=${st.recipe} />` : null}</div>
-        <div class="look-text">
-          <div class="look-name">${(st.recipe || `New ${st.generator}`).replace(/_/g, " ")}</div>
-          <div class="look-desc">${info?.description || g?.description || ""}</div>
-          <div class="look-meta">Made with ${st.generator.replace(/_/g, " ")}</div>
-        </div>
-      </div>
-      <div class="btn-row">
-        <button type="button" class="btn" onClick=${() => { S.ui.overlay = "browse"; emit(); }}>Browse looks</button>
-        <button type="button" class="btn" title="Random look (.)" onClick=${surprise}>Surprise me</button>
-        <button type="button" class="btn accent" title="Eight random variations of this look" onClick=${() => makeVariations()}>
-          Variations
-        </button>
-      </div>
-      ${g?.description && g.description !== info?.description && html`<details class="how-made" key=${st.generator}>
-        <summary>How it’s made</summary><p>${g.description}</p>
-      </details>`}
-      <${Section} title="Main settings" count=${basic.length || null}>
-        ${basic.length ? basic.map(row) : html`<div class="muted">Everything for this look is under More settings.</div>`}
-      </${Section}>
-      ${nAdv ? html`<${Section} title="More settings" count=${nAdv} open=${false}>
-        <input type="search" class="filter" placeholder="Filter settings…" value=${S.ui.filter}
-          onInput=${(e) => { S.ui.filter = e.currentTarget.value; emit(); }} />
-        ${advanced.map(row)}
-        ${coeffInfo ? html`<${Coefficients} info=${coeffInfo} />` : null}
-      </${Section}>` : null}
-      <${Section} title="Start from scratch" open=${false}>
-        <p class="muted">Every look starts from a generator. Pick one to start fresh from its defaults.</p>
-        <${GeneratorPicker} />
-      </${Section}>
-    </div>`;
+  return html`<div class="panel generator-settings">
+    ${editing && formula ? html`<${FormulaStudio} spec=${formula} inline=${true} />` : null}
+    ${editing && !formula ? html`<p class="lead">${g.description || label}</p>` : null}
+    ${!editing && html`<${FormulaParameters} />`}
+    ${!editing && info ? html`<${Coefficients} info=${info} />` : null}
+    ${basic.map(row)}
+    ${more.length ? html`<${Section} title="More settings" count=${more.length} open=${!basic.length && !info}>
+      <input type="search" class="filter" placeholder="Filter settings" value=${S.ui.filter}
+        onInput=${(e) => { S.ui.filter = e.currentTarget.value; emit(); }} />
+      ${more.filter((p) => !q || [p.name, p.label, p.doc].join(" ").toLowerCase().includes(q)).map(row)}
+    </${Section}>` : null}
+    ${!editing && !params.length && !info && !Object.keys(st.params.coefficients || {}).length && html`
+      <p class="muted">There are no independent parameters in this look.${formula ? " Add a variable like a to the equation to create a slider." : ""}</p>`}
+    <div class="btn-row">
+      <button type="button" class="btn" onClick=${() => onSelect(editing ? "parameters" : "generator")}>
+        ${editing ? "Parameters" : "Generator"}</button>
+      <button type="button" class="btn" onClick=${() => makeVariations()}>Variations</button>
+      <button type="button" class="btn" onClick=${() => { S.ui.overlay = "browse"; emit(); }}>Browse looks</button>
+      <button type="button" class="btn" onClick=${surprise}>Surprise me</button>
+    </div>
+    ${editing && html`<${Section} title="Start from scratch" open=${false}>
+      <p class="muted">Choose a generator to start fresh from its defaults.</p>
+      <${GeneratorPicker} />
+    </${Section}>`}
+  </div>`;
 }
 
 function Coefficients({ info }) {
@@ -165,6 +166,7 @@ export function ColorPanel() {
   const hasPalette = g?.params.some((p) => p.name === "palette");
   return html`
     <div class="panel">
+      ${paramsFor("color").map((p) => html`<${Setting} key=${p.name} spec=${p} />`)}
       ${hasPalette ? html`<${Section} title="Colors">
         <${PaletteGrid} value=${st.palette} onChange=${setPalette} />
         ${isModified("palette") ? html`<button type="button" class="link" onClick=${() => resetPath("palette")}>
@@ -179,7 +181,7 @@ export function ColorPanel() {
             <${Slider} value=${val} min=${q.min} max=${q.max} step=${q.step} onInput=${(v) => setQuick(q.op, v)} />
           </${Field}>`;
         })}
-        <div class="muted small">These are added as effects, so you'll also see them in the Effects tab.</div>
+        <div class="muted small">These are added as effects, so you'll also see them as connected blocks.</div>
       </${Section}>
       <${Section} title="Exposure" open=${Object.keys(st.tone || {}).length > 0}>
         <p class="muted small">Adjusts how the look spreads its brightness across its colors.</p>
@@ -331,13 +333,15 @@ function BackgroundEditor() {
 
 const CATEGORY_LABEL = { color: "Color", light: "Light", texture: "Texture", transform: "Transform" };
 
-export function EffectsPanel() {
+export function EffectsPanel({ selected }) {
   const post = S.state.post;
+  const active = post.find((it) => it.id === selected);
   const [menu, setMenu] = useState(false);
   const byCat = {};
   for (const e of S.catalog.effects) (byCat[e.category] ||= []).push(e);
   return html`
     <div class="panel">
+      ${active && html`<${EffectList} post=${[active]} single=${true} />`}
       <div class="add-row">
         <div class="menu-wrap">
           <button type="button" class="btn add" onClick=${() => setMenu(!menu)}>+ Add effect</button>
@@ -352,20 +356,21 @@ export function EffectsPanel() {
       <div class="chips"><span class="muted small">Start from a preset</span>
         ${Object.keys(EFFECT_PRESETS).map((p) => html`<button type="button" class="chip-btn" onClick=${() => applyEffectPreset(p)}>${p}</button>`)}
       </div>
-      ${post.length ? html`<p class="muted small">Effects apply from top to bottom. Drag them to change the order.</p>
+      ${active ? null : post.length ? html`<p class="muted small">Effects apply from top to bottom. Drag them to change the order.</p>
         <${EffectList} post=${post} />` : html`<div class="empty">
           <p>Finish the look with glow, film grain, color grading and more.</p>
           <p class="muted small">Start from a preset above, or add effects one at a time.</p></div>`}
     </div>`;
 }
 
-function EffectList({ post }) {
+function EffectList({ post, single = false }) {
   const [dragId, setDragId] = useState(null);
   return html`<ul class="item-list effects">
     ${post.map((it, i) => {
       const spec = effectSpec(it.op);
+      const index = single ? S.state.post.indexOf(it) : i;
       return html`<li key=${it.id} class=${`item card${it.enabled === false ? " off" : ""}${dragId === it.id ? " dragging" : ""}`}
-        draggable="true" onDragStart=${(e) => { setDragId(it.id); e.dataTransfer.effectAllowed = "move"; }}
+        draggable=${!single} onDragStart=${(e) => { setDragId(it.id); e.dataTransfer.effectAllowed = "move"; }}
         onDragEnd=${() => setDragId(null)} onDragOver=${(e) => e.preventDefault()}
         onDrop=${(e) => { e.preventDefault(); if (dragId && dragId !== it.id) reorderEffect(dragId, i); setDragId(null); }}>
         <div class="card-head">
@@ -374,8 +379,8 @@ function EffectList({ post }) {
             checked=${it.enabled !== false} onChange=${() => setEffect(it.id, "enabled", it.enabled === false)} />
           <span class="item-name" title=${spec?.doc}>${spec?.label || it.op}</span>
           <span class="item-actions">
-            <button type="button" class="icon-btn" title="Earlier" disabled=${i === 0} onClick=${() => moveEffect(it.id, -1)}><${Icon} name="arrow-up" /></button>
-            <button type="button" class="icon-btn" title="Later" disabled=${i === post.length - 1} onClick=${() => moveEffect(it.id, 1)}><${Icon} name="arrow-down" /></button>
+            <button type="button" class="icon-btn" title="Earlier" disabled=${index === 0} onClick=${() => moveEffect(it.id, -1)}><${Icon} name="arrow-up" /></button>
+            <button type="button" class="icon-btn" title="Later" disabled=${index === S.state.post.length - 1} onClick=${() => moveEffect(it.id, 1)}><${Icon} name="arrow-down" /></button>
             <button type="button" class="icon-btn" title="Duplicate" onClick=${() => duplicateEffect(it.id)}><${Icon} name="copy" /></button>
             <button type="button" class="icon-btn danger" title="Remove" onClick=${() => removeEffect(it.id)}><${Icon} name="x" /></button>
           </span>

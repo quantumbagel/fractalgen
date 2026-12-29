@@ -1,0 +1,83 @@
+/* The code view (js/source.js). Load after app.css, whose tokens and controls it uses.
+   It fills its container, so the pane around it sets the size. */
+.source {
+  --size: 12.5px; --row-h: 20px; --pad: 12px;
+  display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; background: var(--bg1);
+}
+.source-bar { display: flex; align-items: center; gap: 4px; flex: none; min-height: 44px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--line); }
+.source-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12.5px var(--mono); }
+.source-unsaved { flex: none; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--accent); }
+.source-bar .source-insert { width: 78px; padding: 4px 8px; background-color: transparent; border-color: transparent; color: var(--text2); font-size: 12px; }
+.source-bar .source-insert:hover:not(:disabled) { background-color: var(--bg3); color: var(--text); }
+.source-bar .source-insert:focus-visible { border-color: var(--accent); }
+.source-bar .primary { margin-left: 4px; }
+
+.source-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex: none; padding: 10px 12px 10px 16px;
+  background: rgba(216, 180, 94, .08); border-bottom: 1px solid rgba(216, 180, 94, .28); }
+.source-notice p { flex: 1 1 260px; margin: 0; color: var(--text2); font-size: 12px; line-height: 18px; }
+.source-notice b { color: var(--text); font-weight: 500; }
+
+/* The textarea lies exactly over the colored copy of its text, and both scroll as one sheet. */
+.source-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; background: var(--bg); }
+.source-sheet { position: relative; display: grid; grid-template-columns: auto 1fr; width: max-content; min-width: 100%; min-height: 100%; }
+.source-sheet pre, .source-sheet textarea {
+  margin: 0; border: 0; border-radius: 0; padding: var(--pad) 24px var(--pad) 12px;
+  font: var(--size)/var(--row-h) var(--mono); font-variant-ligatures: none; letter-spacing: 0; tab-size: 4; white-space: pre;
+}
+.source-sheet .source-gutter { position: sticky; left: 0; z-index: 2; min-width: 48px; padding-inline: 16px 8px;
+  background: var(--bg); color: #5f5f65; text-align: right; user-select: none; }
+.source-code { position: relative; }
+.source-code pre { position: relative; pointer-events: none; }
+.source-line { height: var(--row-h); scroll-margin-block: 40px; }
+.source-code textarea { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; overflow: hidden; resize: none;
+  background: none; color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--text); }
+.source-code textarea::selection { background: rgba(232, 148, 79, .28); }
+
+.source-mark { position: absolute; z-index: 3; left: 0; right: 0; top: calc(var(--pad) + var(--row) * var(--row-h)); height: var(--row-h);
+  background: rgba(237, 237, 237, .035); pointer-events: none; }
+.source-mark.bad { background: rgba(229, 72, 77, .14); box-shadow: inset 2px 0 var(--danger); }
+.source-link { position: absolute; top: calc(var(--pad) + var(--row) * var(--row-h) + 1px); left: calc(10px + var(--col) * 1ch);
+  width: calc(var(--len) * 1ch + 4px); height: calc(var(--row-h) - 2px); border-radius: 4px; background: rgba(232, 148, 79, .2);
+  font: var(--size)/1 var(--mono); }
+
+.source-header { color: var(--text); }
+.source-key { color: var(--text2); }
+.source-string { color: #d6bfa3; }
+.source-number, .source-bool { color: #e9b183; }
+.source-punct, .source-comment { color: var(--muted); }
+
+.source-tune { flex: none; min-height: 72px; padding: 10px 16px; border-top: 1px solid var(--line); }
+.source-tune-head { overflow: hidden; color: var(--muted); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.source-tune-head b { margin-right: 6px; color: var(--text); font-weight: 500; }
+.source-knobs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin-top: 4px; min-height: 30px; }
+.source-knob { display: flex; flex: 1 1 180px; align-items: center; gap: 8px; min-width: 0; }
+.source-knob-name { flex: none; color: var(--text2); font: 12px var(--mono); }
+.source-knob .slider { flex: 1; min-width: 0; }
+.source-knob .slider .num { width: 76px; padding: 4px 6px; font-size: 12px; }
+.source-knob input[type="range"] { accent-color: var(--accent); }
+.source-knob select { max-width: 240px; padding-block: 4px; }
+
+.source-foot { display: flex; align-items: flex-start; gap: 16px; flex: none; padding: 7px 16px; border-top: 1px solid var(--line); font-size: 12px; line-height: 18px; }
+.source-state { position: relative; flex: 1; min-width: 0; max-height: 90px; overflow: auto; padding-left: 14px; color: var(--text2); overflow-wrap: anywhere; }
+.source-state::before { content: ""; position: absolute; top: 6px; left: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.source-state.ok::before { background: var(--ok); }
+.source-state.warn::before { background: var(--warn); }
+.source-state.bad::before { background: var(--danger); }
+.source-state.bad { color: #f4c6c7; }
+.source-state .link { margin-right: 6px; }
+.source-state span + .link { margin: 0 0 0 6px; }
+.source-place { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* 16px keeps iOS from zooming in on the textarea. */
+@media (max-width: 800px), (pointer: coarse) {
+  .source { --size: 16px; --row-h: 24px; }
+  .source-bar { min-height: 52px; padding: 0 8px 0 12px; }
+  .source-bar .btn, .source-bar .icon-btn, .source-notice .btn { min-height: 44px; }
+  .source-bar .icon-btn { min-width: 40px; }
+  .source-bar .source-insert { width: 86px; min-height: 44px; }
+  .source-sheet .source-gutter { min-width: 40px; padding-inline: 10px 6px; }
+  .source-tune { min-height: 0; padding: 8px 12px; }
+  .source-tune.empty { display: none; }
+  .source-knob .slider .num { width: 92px; }
+  .source-foot { padding-inline: 12px; }
+}

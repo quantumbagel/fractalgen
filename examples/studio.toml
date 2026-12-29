@@ -1,0 +1,38 @@
+# Run fractalgen --load examples/studio.toml gui to edit these in Formula Studio.
+
+# Memory: a small contribution from the previous point changes each orbit.
+[recipe.studio_echo]
+generator = "escape_time"
+palette = "ember"
+view = { half_width = 1.65, rotation = 12 }
+
+[recipe.studio_echo.params]
+equation = "z^2 + c + 0.1*a*zp + 0.05*b*conj(z)"
+coefficients = { a = 0.15, b = 0.5 }
+julia_mode = true
+c = [-0.8, 0.156]
+coloring = "smooth"
+density = 0.035
+max_iter = 320
+
+# A slider between two shapes: a=0 is Mandelbrot, a=1 is Burning Ship.
+[recipe.studio_fold]
+generator = "escape_time"
+palette = "aurora"
+view = { center = [-0.5, -0.3], half_width = 1.75 }
+
+[recipe.studio_fold.params]
+equation = "((1-a)*z + a*fold(z))^2 + c"
+coefficients = { a = 0.92 }
+max_iter = 250
+
+# At a=1 the sign of the imaginary part alternates on each iteration.
+[recipe.studio_tide]
+generator = "escape_time"
+palette = "cosmic"
+view = { center = [-0.4, 0], half_width = 1.65 }
+
+[recipe.studio_tide.params]
+equation = "(re(z) + i*im(z)*cos(a*pi*n))^2 + c"
+coefficients = { a = 1.0 }
+max_iter = 160

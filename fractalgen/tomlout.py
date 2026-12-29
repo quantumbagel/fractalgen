@@ -125,6 +125,13 @@ def recipe_to_toml(src: Recipe, name: str, *, width: int = 3840, height: int = 2
         else:
             out.append(f"# {key} = {toml_value(tk.neutral)}  # {tk.doc}")
 
+    if src.pipeline:
+        out += ["", _recipe_table(name, "pipeline"), "# Nodes run before layers and post; \"base\" is the picture above."]
+        out += [_line(k, v) for k, v in src.pipeline.items() if k != "nodes"]
+        for node in src.pipeline.get("nodes", []):
+            out.append(_array_table(name, "pipeline", "nodes"))
+            out += [_line(k, v) for k, v in node.items()]
+
     legacy_mask = to_mask(src.layers, src.background)
     if legacy_mask is not None:
         out += ["", _recipe_table(name, "mask"), "# Cut the render out with text / a shape / an image; set text, shape "

@@ -1,6 +1,7 @@
 // App state, history, URL persistence, the preview render loop and every edit action.
 // Components read `S` directly and re-render on `emit()` (see useStore).
 
+import { analyzeEquation } from "./equation.js";
 import { useEffect, useState } from "../vendor/preact-htm.js";
 import {
   apiJson, apiRender, b64UrlDecode, b64UrlEncode, clamp, deepClone, deepEq, finiteNum, getAtPath, setAtPath, uid,
@@ -16,6 +17,7 @@ export const S = {
   computeMode: "auto",
   modified: new Set(),
   ui: {
+    workspace: "graph", block: "generator", focusPreview: false,
     tab: "look",
     selected: null, // selected layer id
     overlay: null, // "browse" | "export" | "save" | "variations" | "keys" | null
@@ -164,10 +166,24 @@ function withIds(list) {
 
 export function normalizeState(st) {
   st.params ||= {};
+  // A shared link must pass the same checks as a draft before the studio reads it.
+  const p = st.params;
+  if (st.generator === "escape_time" && p.equation !== undefined && p.equation !== "") {
+    const names = analyzeEquation(p.equation);
+    const values = p.coefficients ?? {};
+    if (typeof values !== "object" || Array.isArray(values) || Object.entries(values).some(
+      ([name, value]) => !names.includes(name) || !Number.isFinite(value) || Math.abs(value) > 1e6,
+    )) throw new Error("Invalid equation slider values.");
+    if (!(p.bailout > 1 && p.bailout <= 1e6 && p.degree >= 1 && p.degree <= 64 &&
+          p.max_iter >= 1 && p.max_iter <= 5000 && typeof p.julia_mode === "boolean")) {
+      throw new Error("Invalid equation escape settings.");
+    }
+  }
   st.tone ||= {};
   st.post = withIds(Array.isArray(st.post) ? st.post : []);
   st.layers = withIds(st.layers);
   st.background ||= {};
+  st.pipeline ||= {};
   delete st.mask;
   return st;
 }
@@ -209,6 +225,7 @@ function recomputeModified() {
   const m = new Set();
   const s = S.state, b = S.baseline;
   if (s && b) {
+    if (!deepEq(s.pipeline, b.pipeline)) m.add("pipeline");
     if (!deepEq(s.palette, b.palette)) m.add("palette");
     for (const k of Object.keys(s.params || {})) {
       if (!deepEq(s.params[k], b.params?.[k])) m.add(`params.${k}`);
@@ -232,7 +249,7 @@ export const isModified = (path) => S.modified.has(path);
 
 // ---------------------------------------------------------------- history ----
 
-const HISTORY_KEYS = ["recipe", "generator", "palette", "params", "view", "tone", "post", "layers", "background"];
+const HISTORY_KEYS = ["recipe", "generator", "palette", "params", "view", "tone", "post", "layers", "background", "pipeline"];
 let committed = null, lastKey = null, lastTime = 0;
 
 function snapshot() {
@@ -304,6 +321,40 @@ export function commit(key = null) {
   afterChange();
 }
 
+/** Apply a checked current-frame TOML document in the same history as graph edits. */
+export function applySourceState(state, baseline = S.baseline) {
+  const next = normalizeState(state);
+  S.baseline = baseline?.generator === next.generator && baseline.recipe === next.recipe
+    ? baseline : blankState(next.generator);
+  if (next.generator !== S.state.generator || next.recipe !== S.state.recipe) {
+    S.ui.selected = null;
+    S.ui.block = "generator";
+    S.ui.tab = "look";
+  } else {
+    // The TOML does not contain UI ids. Preserve positions and selections for surviving blocks.
+    for (const [list, key] of [["layers", "type"], ["post", "op"]]) {
+      const available = [...S.state[list]];
+      const match = (item, exact) => {
+        const index = available.findIndex((old) => old[key] === item[key] && (!exact ||
+          (Object.keys(old).length === Object.keys(item).length &&
+            Object.keys(item).every((k) => k === "id" || deepEq(item[k], old[k])))));
+        if (index < 0) return false;
+        item.id = available.splice(index, 1)[0].id;
+        return true;
+      };
+      // Reserve exact matches before pairing edited blocks of the same type by order.
+      const edited = next[list].filter((item) => !match(item, true));
+      for (const item of edited) match(item, false);
+    }
+  }
+  loadToken++;
+  S.state = next;
+  if (!next.layers.some((layer) => layer.id === S.ui.selected)) S.ui.selected = null;
+  S.compareImg = null;
+  syncDims();
+  commit();
+}
+
 export function setPath(path, value, key = path) {
   setAtPath(S.state, path, value);
   commit(key);
@@ -345,6 +396,7 @@ function recipeHash(recipe = S.state.recipe) {
       post: s.post,
       layers: s.layers,
       background: s.background,
+      pipeline: s.pipeline,
       aspect: S.aspect,
       previewSize: S.previewSize,
     })
@@ -389,6 +441,8 @@ function adopt(st, key) {
   S.state = st;
   S.baseline = deepClone(st);
   S.ui.selected = null;
+  S.ui.block = "generator";
+  S.ui.tab = "look";
   S.compareImg = null;
   S.variations = [];
   syncDims();
@@ -497,6 +551,11 @@ export async function restoreFromHash(h) {
   if (Array.isArray(h.post)) st.post = h.post;
   if (Array.isArray(h.layers)) st.layers = h.layers;
   if (h.background) st.background = h.background;
+  if (h.pipeline) {
+    const { validatePipeline } = await import("./pipeline.js");
+    validatePipeline(h.pipeline);
+    st.pipeline = h.pipeline;
+  }
   S.state = normalizeState(st);
   S.baseline = base;
   syncDims();
@@ -879,6 +938,14 @@ function mutate(src, strength) {
   for (const p of g.params) {
     const cur = st.params[p.name];
     if (FRAMING.test(p.name)) continue;
+    if (st.generator === "escape_time") {
+      if (p.name === "degree" || p.name === "bailout") continue;
+      if (p.name === "coefficients" && st.params.equation && cur) {
+        for (const [name, v] of Object.entries(cur)) {
+          cur[name] = clamp(v + rand(-1, 1) * strength * Math.max(1, Math.abs(v)), -1e6, 1e6);
+        }
+      }
+    }
     if (p.advanced && Math.random() < 0.7) continue;
     if (["int", "float"].includes(p.kind) && p.range && typeof cur === "number") {
       const [lo, hi] = p.range;

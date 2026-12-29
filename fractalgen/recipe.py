@@ -25,6 +25,25 @@ adjusts the generator's own auto-exposure (black / white point, curve; see tone.
 ``layers`` adds text, shapes and images over or cut from the render, with
 ``background`` behind cut-outs (see layers.py). The older ``mask = {...}`` table
 is read as one layer.
+
+``pipeline`` is an optional graph of nodes (more generators, effects, blends) that turns
+the generator's picture, ``base``, into the one layers and ``post`` work on (see pipeline.py)::
+
+    [recipe.NAME.pipeline]
+    output = "mix"
+
+    [[recipe.NAME.pipeline.nodes]]
+    id = "rings"
+    type = "source"
+    generator = "newton"
+
+    [[recipe.NAME.pipeline.nodes]]
+    id = "mix"
+    type = "blend"
+    input = "base"
+    top = "rings"
+    mode = "screen"
+    mix = 0.5
 """
 
 from __future__ import annotations
@@ -46,7 +65,7 @@ from .view import View
 
 _KEYS = {
     "generator", "palette", "params", "view", "post", "tone", "mask", "layers", "background", "portrait", "tags",
-    "description", "extends", "variants", "tone_from",
+    "description", "extends", "variants", "tone_from", "pipeline",
 }
 _PORTRAIT_KEYS = {"params", "view", "palette", "post", "tone", "mask", "layers", "background"}
 
@@ -98,6 +117,43 @@ def _merge_edits(a: Any, b: Any, apply: Any) -> Any:
     return out
 
 
+def _compact(value: Any) -> Any:
+    """A copy of nested tables and lists without unset (``None``) keys, which TOML cannot hold."""
+    if isinstance(value, dict):
+        return {k: _compact(v) for k, v in value.items() if v is not None}
+    if isinstance(value, (list, tuple)):
+        if any(v is None for v in value):
+            raise ValueError("pipeline: a list cannot hold an empty (null) item")
+        return [_compact(v) for v in value]
+    return value
+
+
+def check_pipeline(pipeline: Any) -> dict[str, Any]:
+    """A validated copy of a ``pipeline`` table; ``{}`` when it has no nodes.
+
+    Effects are normalized like ``post`` items, so a pipeline reads back the same from a
+    saved recipe, an image or the GUI's code view.
+    """
+    if not pipeline:
+        return {}
+    if not isinstance(pipeline, dict):
+        raise TypeError(f"pipeline must be a table with nodes and an output, got {type(pipeline).__name__}")
+    out = _compact(pipeline)
+    if {"nodes": [], "output": "base", **out} == {"nodes": [], "output": "base"}:
+        return {}
+    from .pipeline import validate_pipeline
+
+    nodes = out.get("nodes")
+    for node in nodes if isinstance(nodes, list) else ():
+        if isinstance(node, dict) and isinstance(node.get("effect"), dict):
+            node["effect"].pop("id", None)  # the page's own key, as in post
+    validate_pipeline(out)
+    for node in out["nodes"]:
+        if node["type"] == "effect":
+            node["effect"] = check_post([node["effect"]])[0]
+    return out
+
+
 @dataclass
 class Recipe:
     name: str
@@ -120,8 +176,10 @@ class Recipe:
     # panning / zooming another recipe keeps that recipe's exposure ("" = its own view).
     tone_from: str = ""
     mask: InitVar[dict[str, Any] | None] = None  # legacy single-layer table, read into layers + background
+    pipeline: dict[str, Any] = field(default_factory=dict)  # render graph run before layers and post; {} = none
 
     def __post_init__(self, mask: dict[str, Any] | None) -> None:
+        self.pipeline = check_pipeline(self.pipeline)
         self.post = check_post(self.post)
         self.layers = layering.check_layers(self.layers)
         self.background = layering.check_background(self.background)
@@ -158,6 +216,7 @@ class Recipe:
             background=dict(table.get("background") or {}),
             mask=table.get("mask"),
             tone_from=str(table.get("tone_from") or ""),
+            pipeline=table.get("pipeline") or {},
             tags=tuple(table.get("tags") or ()),
             description=str(table.get("description") or ""),
             source=source,
@@ -271,6 +330,7 @@ class Recipe:
             tone_view=self.tone_view,
             # A view override keeps this recipe's exposure (anchor_view ignores it).
             tone_from=self.tone_from or (self.name if ov.get("view") else ""),
+            pipeline=self.pipeline,
         )
 
     def resolve_layers(
@@ -298,6 +358,10 @@ class Recipe:
         overrides: dict[str, Any] | None = None,
         n_strips: int = 1,
     ) -> np.ndarray:
+        return self._render(width, height, overrides=overrides, n_strips=n_strips, borrow=False)
+
+    def _render(self, width, height, *, overrides=None, n_strips=1, borrow=False) -> np.ndarray:
+        # Branch sources can use a sealed generator buffer. Public renders always own their result.
         ov = overrides or {}
         render_ov = {k: v for k, v in ov.items() if k not in ("post", "mask", "layers", "new_layers", "new_post", "background")}
         spec, params, view = self.resolve(width, height, render_ov)
@@ -347,16 +411,27 @@ class Recipe:
                 _HINTS.pop(next(iter(_HINTS)))
             return out
 
-        with progress.span(0.0, end, "rendering"):
-            rgb = fieldcache.cached(
-                cache_key,
-                _render_and_note,
-                owned=spec.owns_rgb,
-                writable=not has_layers,
+        def base():
+            image = fieldcache.cached(
+                cache_key, _render_and_note, owned=spec.owns_rgb,
+                writable=not has_layers and not self.pipeline and not borrow,
             )
-        hints.replay(_HINTS.get(cache_key, []))  # a cached render still makes its suggestions
-        if rgb.shape != (height, width, 3):
-            raise ValueError(f"{self.name}: generator returned shape {rgb.shape}, expected {(height, width, 3)}")
+            hints.replay(_HINTS.get(cache_key, []))
+            if image.shape != (height, width, 3):
+                raise ValueError(f"{self.name}: generator returned shape {image.shape}, expected {(height, width, 3)}")
+            return image
+
+        with progress.span(0.0, end, "rendering"):
+            if self.pipeline:
+                from .pipeline import run_pipeline
+
+                # The anchor is private to the main generator. A cache hit must give an
+                # effect the same context as a cache miss, regardless of traversal order.
+                graph_ctx = RenderContext(width, height, view=view, name=self.name, n_strips=n_strips)
+                rgb = run_pipeline(self.pipeline, base, graph_ctx, cache_key)
+                ctx = graph_ctx
+            else:
+                rgb = base()
         if has_layers:
             with progress.span(end, 1.0, "layers"):
                 return apply_post(layering.apply_layers(rgb, layers, background, ctx.res_scale), post, ctx)

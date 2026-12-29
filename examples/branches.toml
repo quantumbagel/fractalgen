@@ -1,0 +1,33 @@
+# fractalgen --load examples/branches.toml render double_exposure --size 1920x1080
+# The Julia image feeds both a glow and its own luminance mask.
+[recipe.double_exposure]
+generator = "escape_time"
+palette = "aurora"
+view = { center = [-0.761574, -0.0847596], half_width = 0.00055, fit = "fill" }
+params = { max_iter = 800 }
+
+[recipe.double_exposure.pipeline]
+output = "exposure"
+
+[[recipe.double_exposure.pipeline.nodes]]
+id = "echo"
+type = "source"
+generator = "escape_time"
+palette = "ember"
+view = { half_width = 1.65, rotation = 12, fit = "fill" }
+params = { equation = "z^2 + c + 0.1*a*zp + 0.05*b*conj(z)", coefficients = { a = 0.15, b = 0.5 }, julia_mode = true, c = [-0.8, 0.156], coloring = "smooth", density = 0.035, max_iter = 320 }
+
+[[recipe.double_exposure.pipeline.nodes]]
+id = "glow"
+type = "effect"
+input = "echo"
+effect = { op = "bloom", threshold = 0.45, radius = 60, amount = 0.65 }
+
+[[recipe.double_exposure.pipeline.nodes]]
+id = "exposure"
+type = "blend"
+input = "base"
+top = "glow"
+mask = "echo"
+mode = "screen"
+mix = 0.9

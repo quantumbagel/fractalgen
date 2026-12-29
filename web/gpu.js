@@ -1,5 +1,5 @@
 // One device per editor worker. The request queue serializes all error scopes.
-import { createOrbits } from './gpu_orbits.js';
+import { createEquations, createOrbits } from './gpu_orbits.js';
 import { createPhysarum } from './gpu_physarum.js';
 import { createReaction } from './gpu_reaction.js';
 
@@ -18,7 +18,7 @@ export async function createGPU(gpu = navigator.gpu) {
     }
     const device = await adapter.requestDevice();
     const reaction = createReaction(device), orbits = createOrbits(device);
-    const physarum = createPhysarum(device);
+    const physarum = createPhysarum(device), equations = createEquations(device);
     const state = { name: name || 'WebGPU', compute };
     device.lost.then(() => { state.reason = 'GPU device lost'; });
     async function compute(op, ...args) {
@@ -30,6 +30,7 @@ export async function createGPU(gpu = navigator.gpu) {
         // These calls pack WASM views before the first await.
         if (op === 'reaction') return await reaction(...args);
         if (op === 'physarum') return await physarum(...args);
+        if (op === 'equation') return await equations(...args);
         return await orbits(op, ...args);
       } finally {
         const errors = await Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);

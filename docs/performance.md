@@ -2,6 +2,18 @@
 
 The fastest path depends on what changed. For palette, tone or post edits, keep the same process alive (GUI or Python) and the same recipe name, dimensions and framing. `Recipe.render()` still returns a writable float array. Repeated CLI invocations and isolated batch jobs do **not** share RAM caches. No iteration budget, simulation reference resolution, image format or quality setting was reduced.
 
+## Branch engine
+
+A recipe’s optional `pipeline` runs after base coloring and before the existing layer and final effect passes. `base` names the main image. A `source` owns a generator configuration, an `effect` reads one input and a `blend` reads two images and an optional luminance mask. The engine checks the entire graph for cycles but evaluates only the chosen output. Bypasses and zero-strength blends prune unused dependencies. A shared input is retained until its consumers finish, including when the frame is too large for the LRU. Cache keys include resolved connections and upstream settings, not the rest of the graph.
+
+On this Mac (M3, 8 threads), [double_exposure](../examples/branches.toml) measured **84.5 ms fresh vs 2.0 ms for a mix edit** at 960×540 and **321.1 ms vs 6.5 ms** at 1920×1080. These are two workloads on the new engine, not an old/new comparison. After compilation, each of seven runs cleared the field and simulation caches, rendered a different mix, increased only the mix by 0.1 and rendered again. Each edited image matched a fresh render exactly. Times are median native render wall times, excluding PNG encoding.
+
+Other changes and tradeoffs:
+
+- Independent native strips share one cooperative thread pool. Domain coloring, blur and pointwise effects use more cores; parallel domain rendering can use more total CPU and peak memory. In a five-repeat `tools/benchmark.py` comparison with the pre-branch working tree, `domain_exp` at 1280×720 fell from 44.1 to 13.6 ms, while peak RSS rose from 313 to 362 MiB. Mandelbrot/Julia avoid per-step dispatch but pay about 0.2 s extra on first compilation here.
+- The browser’s CPU path compiles eligible math operations to a bounded cache of WebAssembly loops. Constants and coefficients are runtime data. The existing interpreter handles unsupported formulas, and the common quadratic path keeps its own loop. Warm Studio Echo kernel time in Node 26 at 960×540 was 254 ms before vs 63 ms after, excluding UI, coloring and encoding. This is not a WebGPU benchmark.
+- Browser previews use lossless stored PNG blocks for up to 16 MiB of pixel data. They cost more local transfer memory but avoid most compression work. Larger previews fall back to the normal encoder. Desktop, downloads and gallery images keep their encoding settings.
+
 ## Measurements
 
 Baseline `7f0e4c8`, macOS arm64, Python 3.13, NumPy 2.4.4, Numba 0.68.1 (8 threads), Pillow 12.2.0. Cases reflect local output families and the shipped preview, phone and desktop sizes. Each row ran in its own process. Times in milliseconds are medians of three calls **after** first use. These are samples on one computer, not performance guarantees.

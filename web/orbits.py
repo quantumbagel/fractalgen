@@ -1,9 +1,16 @@
-"""Install the browser orbit kernels on an existing fractalgen.kernels module."""
+"""Install the browser orbit kernels on an existing fractalgen.kernels module.
+
+The Formula Studio kernel is installed on fractalgen.equation_kernel, which has
+to be looked up there at render time.
+"""
+
+import json
+import math
 
 import numpy as np
 
 
-def install(kernels, js, sine_step=None):
+def install(kernels, js, sine_step=None, *, equations=None):
     from web_buffers import call
 
     def run(fn, first, second, done, *params, dtypes=(np.float64,)):
@@ -89,6 +96,50 @@ def install(kernels, js, sine_step=None):
             softening,
             dtypes=(np.float64,) * 4,
         )
+
+    def equation_kernel(
+        cr, ci, max_iter, program, values, julia, jc, k, bailout2, log_degree, done
+    ):
+        # Same argument checks as the native kernel.
+        cr = np.ascontiguousarray(cr, dtype=np.float64)
+        ci = np.ascontiguousarray(ci, dtype=np.float64)
+        values = np.ascontiguousarray(values, dtype=np.float64)
+        if cr.ndim != 2 or cr.shape != ci.shape:
+            raise ValueError(
+                f"cr and ci must be matching 2D arrays, got {cr.shape} and {ci.shape}"
+            )
+        if done.shape[0] < cr.shape[0]:
+            raise ValueError(f"done needs {cr.shape[0]} flags, got {done.shape[0]}")
+        if not 0.0 <= bailout2 < math.inf:
+            raise ValueError(
+                f"bailout2 must be finite and not negative, got {bailout2!r}"
+            )
+        if log_degree > 0.0 and bailout2 <= 1.0:
+            raise ValueError(
+                f"bailout2 must be > 1 for smooth counts, got {bailout2!r}"
+            )
+        equations._split(program, values.size)  # rejects invalid programs
+        jc = complex(jc)
+        # Plain Python scalars: Pyodide would pass numpy ones as proxies.
+        return run(
+            js.equationKernel,
+            cr,
+            ci,
+            done,
+            int(max_iter),
+            json.dumps(program, allow_nan=False),
+            values,
+            bool(julia),
+            jc.real,
+            jc.imag,
+            float(k),
+            float(bailout2),
+            float(log_degree),
+            dtypes=(np.float64, np.uint8),
+        )
+
+    if equations is not None:
+        equations.equation_kernel = equation_kernel
 
     if sine_step is not None:
         generic = kernels.escape_kernel_generic

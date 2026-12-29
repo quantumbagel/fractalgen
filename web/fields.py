@@ -151,6 +151,9 @@ def install(kernels, js):
         run(js.uniform, stops, t, out, gain, bg)
         return out
 
+    def composite(base, top, mask, mix, mode, out):
+        run(js.composite, base, top, mask, mix, mode, out)
+
     kernels.gray_scott_kernel = gray_scott
     kernels.gray_scott_field_kernel = gray_scott
     kernels.physarum_steps = physarum_steps
@@ -167,3 +170,4 @@ def install(kernels, js):
     _pixels.quantize = quantize
     _pixels.hsv = hsv
     _pixels.uniform = uniform
+    _pixels.composite = composite  # used by fractalgen.composite when present

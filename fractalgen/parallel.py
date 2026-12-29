@@ -12,8 +12,10 @@ faster. Use it for per-particle steps (maps, ODE integrators, vector fields)::
 from __future__ import annotations
 
 import os
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextvars import copy_context
+from typing import Any, Callable, Iterable
 
 import numpy as np
 
@@ -28,6 +30,44 @@ def _executor() -> ThreadPoolExecutor:
     if _pool is None:
         _pool = ThreadPoolExecutor(WORKERS, thread_name_prefix="fractalgen")
     return _pool
+
+
+def share(fn: Callable[[Any], None], jobs: Iterable[Any], threads: int) -> None:
+    """``fn(job)`` for every job, on the calling thread and up to ``threads - 1`` pool threads.
+
+    Never more than ``WORKERS`` in total, so one worker (the browser) never starts a
+    pool. An error drops the jobs not yet started. By the time this returns or raises,
+    no job is running, so none can still write to the caller's arrays.
+    """
+    pending = deque(jobs)
+
+    def run() -> None:
+        while True:
+            try:
+                job = pending.popleft()
+            except IndexError:
+                return
+            try:
+                fn(job)
+            except BaseException:
+                pending.clear()
+                raise
+
+    helpers: list[Future[None]] = []
+    try:
+        for _ in range(min(threads, WORKERS, len(pending)) - 1):
+            # Each helper gets a copy of the context, which holds the caller's np.errstate.
+            helpers.append(_executor().submit(copy_context().run, run))
+        run()
+    finally:
+        pending.clear()
+        # Helpers that never started are dropped, not waited for: the pool may be full
+        # of callers waiting right here.
+        started = [h for h in helpers if not h.cancel()]
+        if started:
+            wait(started)
+    for helper in started:
+        helper.result()
 
 
 def chunked(fn: Callable[..., Any], *arrays: np.ndarray) -> Any:

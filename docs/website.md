@@ -31,7 +31,7 @@ The first build downloads Pyodide 0.29.3, its Python standard library, NumPy, Pi
 The build includes an X / Open Graph image and defaults to `https://quantumbagel.net/fractalgen/` for crawler URLs. For another host, pass `--public-url https://your-domain.example/path/` to the build. This affects social cards only; the editor still loads its assets relative to the page.
 
 - **Static hosting:** upload the _contents_ of `build/site/` including `runtime/`, `gallery/` and `engine.zip`. Keep the directory structure. Serve JavaScript as JavaScript and `.wasm` as `application/wasm`. Do not rewrite missing asset requests to `index.html`. Use HTTPS outside localhost. No API routes, database, CORS proxy, cross-origin isolation headers or server process are needed.
-- **GitHub Pages:** after the website sources and workflow are on your default branch, choose **Settings → Pages → Source → GitHub Actions**, then **Actions → Publish browser site → Run workflow**. The workflow builds the gallery, runs the Chromium smoke test, and deploys only `build/site/`. It does not run on push. Enabling and running it publishes the site according to the repository's Pages visibility settings.
+- **GitHub Pages:** after the website sources and workflow are on your default branch, choose **Settings → Pages → Source → GitHub Actions**, then **Actions → Publish browser site → Run workflow**. The workflow builds the gallery, runs the Chromium smoke test, and deploys only `build/site/`. It does not run on push. For releases that leave built-in looks unchanged, enable **Reuse the live gallery** (or use `--reuse-gallery` locally) to copy the existing published PNGs instead of rendering them again. Enabling and running it publishes the site according to the repository's Pages visibility settings.
 
 Do not host a checkout as the web root. The generated artifact is ignored by Git; only the source and build instructions belong in version control. Use a clean build directory when publishing.
 
@@ -53,6 +53,8 @@ Use HTTPS or localhost. GPU rendering needs a hardware WebGPU adapter in a dedic
 
 `web/gpu.js` manages the device. `web/gpu_orbits.js`, `web/gpu_reaction.js` and `web/gpu_physarum.js` contain the WGSL compute kernels. Only the numerical fields move to the GPU: the shared recipe, exposure, coloring, layer, post and export paths still run in the worker. GPU buffers use float32 and are released after readback. [Browser measurements](performance.md#browser-webgpu) compare latency and output differences.
 
+[Formula Studio](../README.md#formula-studio) works in the static editor too. A restricted math parser turns each recurrence into instructions, not executable user code. WebGPU can accelerate arithmetic, powers, conjugation, folds, components, magnitude and previous-point terms. The worker caches up to 32 custom pipelines and passes coefficients and literal values as data. Equations using `sin`, `cos` or `exp`, small frames and high-precision views use the double-precision JavaScript renderer. For complex equations, start with fewer iterations while exploring.
+
 ### Storage and privacy
 
 - Renders and uploaded image layers stay on the device. The browser fetches static application files and gallery thumbnails. Rendering and exporting an already loaded look do not require a network connection. This is not an offline installer: reloading the app may need the host.
@@ -72,6 +74,8 @@ python -m pip install playwright
 python -m playwright install chromium-headless-shell
 python tools/site_check.py
 python tools/site_check.py --all
+# Fresh temporary bundle, using the runtime downloaded by build_site.py
+python tools/studio_check.py
 # Optional: requires real WebGPU hardware and JSPI
 python tools/gpu_check.py
 python tools/gpu_check.py --benchmark

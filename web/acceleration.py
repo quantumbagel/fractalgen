@@ -1,8 +1,14 @@
 """Optional browser compute kernels. Only called on real field-cache misses."""
 
+import json
 import math
 
 import numpy as np
+
+# WGSL barely bounds the error of sin, cos and exp, so those formulas stay on the CPU.
+EQUATION_OPS = frozenset(
+    ("z", "c", "zp", "k", "n", "i", "const", "param", "pow", "add", "sub", "mul", "div", "neg", "conj", "fold", "re", "im", "abs")
+)
 
 
 class GPUError(Exception):
@@ -22,7 +28,7 @@ def precise_enough(x, y):
 
 
 class Accelerator:
-    def __init__(self, kernels, compute):
+    def __init__(self, kernels, compute, equations=None):
         self.compute = compute
         self.mode = "cpu"
         self.used = False
@@ -35,6 +41,10 @@ class Accelerator:
         kernels.newton_kernel = self.newton
         kernels.gray_scott_kernel = self.gray_scott
         kernels.physarum_steps = self.physarum
+        if equations is not None:
+            self.split = equations._split
+            self.cpu_equation = equations.equation_kernel
+            equations.equation_kernel = self.equation
 
     def begin(self, mode):
         if self.mode != mode:
@@ -77,7 +87,11 @@ class Accelerator:
             or not all(abs(p) <= 64 for p in (cx, cy, k))
         ):
             return cpu(x, y, *args, done)
-        pair = self.plane(op, x, y, iterations, kind, cx, cy, k, tol)
+        params = (iterations, kind, cx, cy, k, tol)
+        return self.replay(op, x, y, params, done, cpu, args, dtypes)
+
+    def replay(self, op, x, y, params, done, cpu, args, dtypes):
+        pair = self.plane(op, x, y, *params)
         if pair is None:
             return cpu(x, y, *args, done)
         out = tuple(pair[..., i].astype(dtype) for i, dtype in enumerate(dtypes))
@@ -94,8 +108,67 @@ class Accelerator:
             )
             for dest, values in zip(out, fixed, strict=True):
                 dest.ravel()[retry] = values[0]
-        done[:] = 1
+        done[: len(x)] = 1
         return out
+
+    def equation(
+        self,
+        cr,
+        ci,
+        max_iter,
+        program,
+        values,
+        julia,
+        jc,
+        k,
+        bailout2,
+        log_degree,
+        done,
+    ):
+        cr, ci = np.asarray(cr), np.asarray(ci)
+        args = (max_iter, program, values, julia, jc, k, bailout2, log_degree)
+        numbers = np.array([*np.ravel(values), jc.real, jc.imag, k], np.float64)
+        if (
+            self.mode == "cpu"
+            or cr.ndim != 2
+            or cr.shape != ci.shape
+            or cr.size < 65536
+            or len(done) < len(cr)
+            or not 1 <= max_iter <= 5000
+            or not 1 < bailout2 <= 1e6
+            or not (log_degree <= 0 or 0.05 <= log_degree <= 10)
+            or not (np.abs(numbers) <= 1e6).all()
+            or not EQUATION_OPS.issuperset(op for op, _ in program)
+            or not precise_enough(cr, ci)
+        ):
+            return self.cpu_equation(cr, ci, *args, done)
+        structure, constants = self.split(program, len(numbers) - 3)
+        # Sliders and literals share one table, so neither is part of the shader.
+        offsets = {"param": 0, "const": len(numbers) - 3}
+        shape = [
+            ("value", index + offsets[op]) if op in offsets else (op, index)
+            for op, index in structure
+        ]
+        # Plain Python scalars: Pyodide would pass numpy ones as proxies.
+        params = (
+            int(max_iter),
+            json.dumps(shape),
+            bool(julia),
+            *map(float, numbers[-3:]),
+            math.sqrt(bailout2),
+            max(float(log_degree), 0.0),
+            np.concatenate((numbers[:-3], constants)),
+        )
+        return self.replay(
+            "equation",
+            np.ascontiguousarray(cr, dtype=np.float64),
+            np.ascontiguousarray(ci, dtype=np.float64),
+            params,
+            done,
+            self.cpu_equation,
+            args,
+            (np.float64, np.uint8),
+        )
 
     def escape(self, x, y, iterations, kind, cx, cy, k, done):
         args = (iterations, kind, cx, cy, k)

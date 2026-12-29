@@ -2,6 +2,11 @@ name: Publish browser site
 
 on:
   workflow_dispatch:
+    inputs:
+      reuse_gallery:
+        description: Reuse the live gallery for releases with unchanged built-in looks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,13 +23,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
+          python-version: "3.13"
       - name: Install build and test dependencies
         run: |
           python -m pip install -r requirements.txt playwright
           python -m playwright install --with-deps chromium-headless-shell
       - name: Build static files and gallery
-        run: python tools/build_site.py --thumbnails
+        run: python tools/build_site.py ${{ inputs.reuse_gallery && '--reuse-gallery' || '--thumbnails' }}
       - name: Verify the static site in Chromium
         run: python tools/site_check.py
       - uses: actions/upload-pages-artifact@v3

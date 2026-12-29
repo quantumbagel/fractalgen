@@ -1,0 +1,337 @@
+/* Formula Studio (js/studio.js). Load after app.css, whose tokens and controls it uses. */
+.studio-pick {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.studio-pick select {
+    flex: 1 1 140px;
+}
+
+.studio {
+    margin: 4px 0 12px;
+    background: var(--bg2);
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+}
+.studio-editor,
+.studio-group {
+    padding: 12px;
+}
+.studio-group {
+    border-top: 1px solid var(--line);
+}
+.studio-label {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 4px;
+    font-weight: 500;
+}
+.studio-count {
+    color: var(--muted);
+    font: 12px/18px var(--mono);
+}
+
+.studio textarea {
+    display: block;
+    min-height: 56px;
+    padding: 8px;
+    font-family: var(--mono);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    field-sizing: content;
+}
+.studio textarea.bad {
+    border-color: var(--danger);
+}
+
+.studio-tokens {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 8px;
+}
+.studio-tokens button {
+    min-width: 28px;
+    height: 28px;
+    padding: 0 8px;
+    background: var(--bg3);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    color: var(--text2);
+    font: 12px var(--mono);
+    transition:
+        color 150ms var(--ease),
+        border-color 150ms var(--ease);
+}
+.studio-tokens button:hover {
+    color: var(--text);
+    border-color: var(--line2);
+}
+
+.studio-message {
+    margin-top: 8px;
+    min-height: 18px;
+    color: var(--text2);
+    font-size: 12px;
+    line-height: 18px;
+    overflow-wrap: anywhere;
+}
+.studio-message.error {
+    color: #f4c6c7;
+}
+.studio .btn[aria-disabled="true"] {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.studio .how-made {
+    margin-top: 4px;
+}
+.studio .how-made summary {
+    font-size: 12px;
+}
+.studio-help {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 4px 12px;
+    margin: 4px 0;
+    font-size: 12px;
+}
+.studio-help dt {
+    font-family: var(--mono);
+}
+.studio-help dd {
+    margin: 0;
+    color: var(--text2);
+}
+
+.studio-group .field {
+    padding: 4px 0;
+}
+.studio-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- inline ---- */
+/* In a block's inspector, which has its own frame and padding. */
+.studio-inline {
+    margin: 0;
+    background: none;
+    border: 0;
+}
+.studio-inline .studio-editor {
+    padding: 0 0 8px;
+}
+.studio-inline .studio-group {
+    padding: 8px 0;
+}
+.studio-inline .studio-params {
+    padding-bottom: 8px;
+}
+/* The labels' tooltips say the same. */
+.studio-inline .field .doc {
+    display: none;
+}
+.studio-inline .studio-message {
+    margin-top: 4px;
+}
+.studio-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+}
+.studio-bar .btn.ghost {
+    margin-left: -8px;
+}
+.studio-code + .studio-bar {
+    margin-top: 8px;
+}
+
+/* The marks and the text box share one cell and the same type, so each mark sits behind its letter
+   and a long equation makes both taller. */
+.studio-code {
+    display: grid;
+    background: var(--bg);
+    border: 1px solid var(--line2);
+    border-radius: var(--r);
+    transition: border-color 150ms var(--ease);
+}
+.studio-code:focus-within {
+    border-color: var(--accent);
+}
+.studio-code.bad {
+    border-color: var(--danger);
+}
+.studio-code > div,
+.studio-code > textarea {
+    grid-area: 1 / 1;
+    width: 100%;
+    min-width: 0;
+    min-height: 48px;
+    margin: 0;
+    padding: 12px;
+    border: 0;
+    font: 15px/24px var(--mono);
+    letter-spacing: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.studio-code > textarea {
+    height: 100%;
+    background: none;
+    outline: none;
+    overflow: hidden;
+    resize: none;
+    field-sizing: fixed;
+}
+.studio-marks {
+    color: transparent;
+    pointer-events: none;
+    user-select: none;
+}
+.studio-marks mark {
+    color: transparent;
+    background: none;
+    border-radius: 2px;
+    box-shadow: 0 2px 0 rgba(232, 148, 79, 0.55);
+    transition: background-color 150ms var(--ease);
+}
+.studio-marks mark.on {
+    background: rgba(232, 148, 79, 0.3);
+    box-shadow: 0 2px 0 var(--accent);
+}
+
+/* One line per slider. Also used on its own, outside .studio. */
+.studio-param {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) 76px 28px;
+    align-items: center;
+    column-gap: 8px;
+    min-height: 36px;
+    margin: 0 -8px;
+    padding: 0 4px 0 8px;
+    border-radius: var(--r-sm);
+    transition: background-color 150ms var(--ease);
+}
+.studio-param.on {
+    background: var(--accent-bg);
+}
+.studio-param-name {
+    font: 14px/20px var(--mono);
+}
+.studio-param.on .studio-param-name {
+    color: var(--accent);
+}
+.studio-param .slider {
+    display: contents;
+}
+.studio-param .slider input[type="range"] {
+    width: 100%;
+    margin: 0;
+}
+.studio-param.on .slider input[type="range"] {
+    accent-color: var(--accent);
+}
+.studio-param .slider .num {
+    width: 100%;
+    padding: 4px 8px;
+}
+.studio-range {
+    grid-column: 2 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    padding: 0 4px 8px 0;
+    color: var(--text2);
+    font-size: 12px;
+}
+.studio-range label {
+    display: flex;
+    flex: 1 1 100px;
+    align-items: center;
+    gap: 8px;
+    max-width: 140px;
+}
+.studio-range input {
+    flex: 1;
+    width: 0;
+    padding: 4px 8px;
+    color: var(--text);
+}
+.studio-range input[aria-invalid="true"] {
+    border-color: var(--danger);
+}
+.studio-range .studio-message {
+    flex-basis: 100%;
+    margin: 0;
+}
+
+.studio-more {
+    border-top: 1px solid var(--line);
+}
+.studio-inline .studio-more {
+    margin-top: 0;
+}
+.studio-more > summary + .studio-group {
+    padding-top: 0;
+    border-top: 0;
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+    .studio-pick select,
+    .studio-tokens button {
+        min-height: 44px;
+    }
+    /* One scrolling row, so the keys do not push Apply below the on-screen keyboard. */
+    .studio-tokens {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        margin-inline: -12px;
+        padding: 2px 12px;
+    }
+    .studio-tokens button {
+        flex: none;
+        min-width: 44px;
+        font-size: 14px;
+    }
+    .studio-inline .studio-tokens {
+        margin-inline: 0;
+        padding-inline: 0;
+    }
+    .studio-code > div,
+    .studio-code > textarea {
+        font-size: 16px;
+    } /* smaller text makes iOS zoom in */
+    .studio-bar .btn,
+    .studio-range .link {
+        min-height: 44px;
+    }
+    .studio-param {
+        grid-template-columns: 16px minmax(0, 1fr) 92px 44px;
+        min-height: 44px;
+        padding-right: 0;
+    }
+    .studio-param .icon-btn {
+        min-width: 44px;
+        height: 44px;
+    }
+    .studio-range input {
+        min-height: 44px;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .studio-tokens button,
+    .studio-code,
+    .studio-marks mark,
+    .studio-param {
+        transition: none;
+    }
+}

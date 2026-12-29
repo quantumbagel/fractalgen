@@ -12,6 +12,10 @@ from playwright.sync_api import sync_playwright
 SITE = Path(__file__).resolve().parents[1] / "build/site"
 
 
+class StaticServer(ThreadingHTTPServer):
+    request_queue_size = 64  # Chromium fetches ES modules and the runtime in parallel.
+
+
 class Static(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -225,7 +229,7 @@ def main():
         parser.error("run python tools/build_site.py first")
     handler = partial(Static, directory=str(SITE))
     with (
-        ThreadingHTTPServer(("127.0.0.1", 0), handler) as server,
+        StaticServer(("127.0.0.1", 0), handler) as server,
         sync_playwright() as pw,
     ):
         threading.Thread(target=server.serve_forever, daemon=True).start()

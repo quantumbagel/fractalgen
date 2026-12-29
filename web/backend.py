@@ -2,33 +2,73 @@
 
 import io
 import json
+import struct
 import time
 import tomllib
+import zlib
 from pathlib import Path
 from urllib.parse import quote
 
 import fields
+import numpy as np
 import orbits
 import particles
 import web_buffers
 from acceleration import Accelerator, GPUError
 from pyodide.ffi import can_run_sync, run_sync
 
-from fractalgen import fieldcache, kernels, parallel, progress, simcache
-from fractalgen.color import to_image
+from fractalgen import equation_kernel, fieldcache, kernels, parallel, progress, simcache
+from fractalgen.color import to_image, to_uint8
 from fractalgen.generators.escape import FORMULAS
 from fractalgen.gui import server as gui
+from fractalgen.gui.source import source_api
 from fractalgen.recipe import Recipe, register_recipe
 
 parallel.WORKERS = 1  # WebAssembly runs on the worker, without a Python thread pool.
 fieldcache.MAX_BYTES = 96 * 1024**2
 simcache.MAX_BYTES = 192 * 1024**2
 MAX_PIXELS = 33_554_432
+# Covers every preview size the page offers (2000x2000 RGBA is 15.3 MiB).
+MAX_STORED_BYTES = 16 * 1024**2
 fields.install(kernels, web_buffers.fields)
 particles.install(kernels, web_buffers.particles)
 gui.bootstrap()
-orbits.install(kernels, web_buffers.orbits, FORMULAS.get("sine_julia").step)
-renderer = gui.Renderer()
+orbits.install(kernels, web_buffers.orbits, FORMULAS.get("sine_julia").step, equations=equation_kernel)
+
+
+class PreviewRenderer(gui.Renderer):
+    def encode_png(self, rgb):
+        """A PNG with stored (uncompressed) data: it only moves between threads, so
+        deflate costs more than it saves. Larger frames stay compressed to bound memory."""
+        if rgb.size > MAX_STORED_BYTES:  # one byte per sample once quantized
+            return super().encode_png(rgb)
+        pixels = to_uint8(rgb)
+        h, w, channels = pixels.shape
+        rows = pixels.reshape(h, -1)
+        out = io.BytesIO()
+
+        def chunk(kind, data):
+            out.write(struct.pack(">I", len(data)) + kind)
+            out.write(data)
+            out.write(struct.pack(">I", zlib.crc32(data, zlib.crc32(kind))))
+
+        out.write(b"\x89PNG\r\n\x1a\n")
+        color = 6 if channels == 4 else 2
+        chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, color, 0, 0, 0))
+        # Strips keep the scratch copies near 1 MiB. Whole-frame copies grew the WASM heap.
+        stream = zlib.compressobj(0)
+        step = max(1, 1024**2 // (rows.shape[1] + 1))
+        for y in range(0, h, step):
+            block = rows[y : y + step]
+            lines = np.zeros((len(block), rows.shape[1] + 1), np.uint8)  # filter 0
+            lines[:, 1:] = block
+            chunk(b"IDAT", stream.compress(lines))
+        chunk(b"IDAT", stream.flush())
+        chunk(b"IEND", b"")
+        return out.getvalue()
+
+
+renderer = PreviewRenderer()
 
 
 def compute(*args):
@@ -40,7 +80,7 @@ def compute(*args):
     return None if result is None else result.to_py()
 
 
-accelerator = Accelerator(kernels, compute)
+accelerator = Accelerator(kernels, compute, equations=equation_kernel)
 
 
 class ExportProgress(progress.Tracker):
@@ -116,6 +156,8 @@ def request(path, body):
         return {
             "command": gui.cli_command(body["state"], body["width"], body["height"])
         }
+    if path == "/api/source":
+        return source_api(body)
     if path == "/api/export":
         return export(body)
     raise ValueError(f"Unknown browser operation: {path}")
